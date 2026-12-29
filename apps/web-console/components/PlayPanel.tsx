@@ -29,7 +29,7 @@ import { PlayTranscript } from './PlayTranscript';
 import { SessionBriefToggle } from './SessionBriefToggle';
 import { readSessionBrief, SESSION_BRIEF_CHANGED_EVENT } from '@/lib/session-brief';
 import { readPlaySidebarCollapsed, writePlaySidebarCollapsed } from '@/lib/play-sidebar-collapsed';
-import { readPlayRailOpen, writePlayRailOpen } from '@/lib/play-rail-open';
+import { isPlayRailHidden, readPlayRailOpen, writePlayRailOpen } from '@/lib/play-rail-open';
 import type { usePlayChat } from './usePlayChat';
 import { ActivityPanel } from './ActivityPanel';
 import { RealtimeVoiceBar, RealtimeVoiceDock, RealtimeVoiceTrigger, useRealtimeVoiceContext } from './RealtimeVoiceBar';
@@ -1377,6 +1377,7 @@ export function PlayPanel({
     setPlayInput: chat.setPlayInput
   });
   const botDetailVisible = botDetailIsVisible(botDetailOpen, headerBotId, openGroupId);
+  const railHidden = isPlayRailHidden(railCollapsed, botSurface, openGroupId);
   const headerWorkMood = useBotWorkMood(headerBotId);
   const pickerWorkMood = useBotWorkMood(chat.botId);
   const headerFaceMood = parentChatFaceMood(headerWorkMood, mainChatIsLive(chat.streamOverlay, chat.playSending, chat.waitTyping), chat.streamOverlay?.segments);
@@ -2108,12 +2109,13 @@ export function PlayPanel({
   const renderFeedShell = () => (
               <div className="chat-feed-shell">
                 <PlayTranscript
-                  layoutKey={railCollapsed ? 'collapsed' : 'expanded'}
+                  layoutKey={railHidden ? 'collapsed' : 'expanded'}
                   chat={chat}
                   selectedSessionId={selectedSessionId}
                   sessionApprovals={sessionApprovals}
                   turnFeedStatLines={turnFeedStatLines}
                   botSurface={botSurface}
+                  defaultBotLoadState={defaultBotLoadState}
                   replyQuoteBot={
                     botSurface && chat.botId
                       ? { id: chat.botId, name: selectedBot?.name?.trim() || headerBotName || chat.botId }
@@ -2539,7 +2541,7 @@ export function PlayPanel({
   );
 
   const renderPlayRail = () => (
-        <aside className="play-rail" hidden={railCollapsed}>
+        <aside className="play-rail" hidden={railHidden}>
           <div className="play-rail__tabs" role="tablist" aria-label={t('play.rail.aria')}>
             <SidechatEntry tab />
             <button
@@ -2644,7 +2646,7 @@ export function PlayPanel({
         <section className={`panel ${active ? 'active' : ''}`} id="panel-play">
           {renderCreateDialog()}
           {renderMobileBar()}
-          <div className={`play-layout play-layout--rail${railCollapsed ? ' is-rail-collapsed' : ''}${sidebarCollapsed && !mobileSessionsOpen ? ' is-sidebar-collapsed' : ''}${mobileSessionsOpen ? ' mobile-sessions-open' : ''}`} data-play-surface={playSurface}>
+          <div className={`play-layout play-layout--rail${railHidden ? ' is-rail-collapsed' : ''}${sidebarCollapsed && !mobileSessionsOpen ? ' is-sidebar-collapsed' : ''}${mobileSessionsOpen ? ' mobile-sessions-open' : ''}`} data-play-surface={playSurface}>
             {renderPlaySidebar()}
             {renderPlayMain()}
             {renderPlayRail()}

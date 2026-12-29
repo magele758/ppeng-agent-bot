@@ -1,0 +1,16 @@
+id: full-workbench-boot-and-group-rail
+title: Full 工作台启动无误报空态与群聊隐藏右侧 Bot 信息栏
+status: implemented
+notes: |
+  assumedApproval: standing-order-2026-10-22
+requirement: |
+  别用额外的端口的了，就用我本地部署的localhost:23000的服务，来做核心功能自动化回归，配合skydive，来看看核心功能，来发现问题和解决问题
+criteria:
+  - id: AC-1
+    given: 已配置可用模型与 Bot，用户直接进入 Full 工作台
+    when: 页面挂载且模型目录或默认 Bot 尚在首屏加载中
+    then: 不短暂闪现「配置模型服务」或未选 Bot 空态，待目录为空或加载结束后再按真实状态展示
+  - id: AC-2
+    given: 用户在单个 Bot 会话中展开了右侧信息栏（活动/上下文等）
+    when: 用户切换到任意 Bot 群聊房间，随后再切回单个 Bot 会话
+    then: 进入群聊时右侧单会话信息栏立即隐藏不残留上一 Bot 的活动记录，切回单个 Bot 后恢复用户原有展开偏好

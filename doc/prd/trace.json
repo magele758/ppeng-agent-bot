@@ -3586,6 +3586,13 @@
       ]
     },
     {
+      "id": "full-workbench-boot-and-group-rail",
+      "title": "Full 工作台启动无误报空态与群聊隐藏右侧 Bot 信息栏",
+      "tests": [
+        "apps/web-console/components/live-console-ux.test.ts"
+      ]
+    },
+    {
       "id": "gateway-im-security",
       "title": "IM 网关入站安全（验签、去重、白名单、Bot 路由）",
       "tests": [

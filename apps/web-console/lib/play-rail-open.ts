@@ -23,3 +23,12 @@ export function writePlayRailOpen(
     /* private mode / quota */
   }
 }
+
+/** Hide the single-session right info rail while viewing a Bot Group Room. */
+export function isPlayRailHidden(
+  railCollapsed: boolean,
+  botSurface: boolean,
+  openGroupId: string | null
+): boolean {
+  return railCollapsed || (botSurface && openGroupId !== null);
+}

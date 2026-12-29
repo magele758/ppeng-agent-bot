@@ -13,7 +13,7 @@ import { liveReplyHoldIndex } from '@/lib/reply-end-actions';
 import { groupReplySlots } from '@/lib/reply-hover-run';
 import { continuedAssistantIndexes } from '@/lib/assistant-label-run';
 import { buildFeedSlots, steerStreamPlacement, type FeedSlot } from '@/lib/feed-window';
-import { transcriptIsLoading } from '@/lib/live-turn-session';
+import { isDefaultBotBooting, transcriptIsLoading } from '@/lib/live-turn-session';
 import { rowsForSessionBrief, shouldShowSessionBriefBanner, showProcessNote } from '@/lib/session-brief';
 import { SessionBriefDisclosure } from './SessionBriefDisclosure';
 import { formatHash } from '@/lib/nav';
@@ -52,6 +52,7 @@ export function PlayTranscript(props: {
   childTaskEntries?: readonly ChildTaskStreamEntry[];
   onOpenChildTask?: (sessionId: string) => void;
   sessionBrief?: boolean;
+  defaultBotLoadState?: string;
 }) {
   const view = transcriptView(props.chat, props.sessionApprovals, props.turnFeedStatLines, props.selectedSessionId, props.childTaskEntries ?? []);
   const brief = Boolean(props.sessionBrief) && !props.chat.showModelView;
@@ -117,6 +118,7 @@ function FeedHeader(props: {
   view: TranscriptModel;
   chat: Chat;
   botSurface: boolean;
+  defaultBotLoadState?: string;
   sessionApprovals: ApprovalItem[];
   onOpenModelSetup: () => void;
   onNewSession: () => void;
@@ -186,6 +188,7 @@ function HistoryStatus({ chat }: { chat: Chat }) {
 function TranscriptEmpty(props: {
   view: TranscriptModel;
   botSurface: boolean;
+  defaultBotLoadState?: string;
   sessionApprovals: ApprovalItem[];
   onOpenModelSetup: () => void;
   onNewSession: () => void;
@@ -194,7 +197,17 @@ function TranscriptEmpty(props: {
   chat: Chat;
 }) {
   if (!props.view.empty) return null;
-  if (!props.view.selected) return <UnselectedEmpty bot={props.botSurface} setup={props.chat.needsModelSetup} onOpen={props.onOpenModelSetup} onNew={props.onNewSession} />;
+  if (!props.view.selected) {
+    return (
+      <UnselectedEmpty
+        bot={props.botSurface}
+        booting={isDefaultBotBooting(props.botSurface, null, props.defaultBotLoadState)}
+        setup={props.chat.needsModelSetup}
+        onOpen={props.onOpenModelSetup}
+        onNew={props.onNewSession}
+      />
+    );
+  }
   return (
     <>
       <NoMessagesEmpty setup={props.chat.needsModelSetup} onOpen={props.onOpenModelSetup} />
@@ -203,7 +216,8 @@ function TranscriptEmpty(props: {
   );
 }
 
-function UnselectedEmpty(props: { bot: boolean; setup: boolean; onOpen: () => void; onNew: () => void }) {
+function UnselectedEmpty(props: { bot: boolean; booting: boolean; setup: boolean; onOpen: () => void; onNew: () => void }) {
+  if (props.booting) return null;
   if (props.setup) return <SetupEmpty onOpen={props.onOpen} onLater={props.onNew} />;
   return <NoSessionEmpty bot={props.bot} onNew={props.onNew} />;
 }

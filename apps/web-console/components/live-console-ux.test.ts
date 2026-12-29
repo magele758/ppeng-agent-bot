@@ -103,3 +103,73 @@ test('Bot detail tabs stay single-row, info rail avoids clipping, model menu tru
   assert.match(zhSettings, /verificationToken:\s*'飞书校验令牌（Verification Token）'/);
   assert.match(zhSettings, /encryptKey:\s*'飞书加密密钥（Encrypt Key）'/);
 });
+
+test('Full workbench suppresses setup and unselected-empty flash while catalog or default bot is hydrating [AC:full-workbench-boot-and-group-rail#AC-1]', () => {
+  const { playNeedsModelSetup } = loader.load(join(webRoot, 'lib/model-providers.ts')) as {
+    playNeedsModelSetup?: (data: unknown) => boolean;
+  };
+  const { isDefaultBotBooting } = loader.load(join(webRoot, 'lib/live-turn-session.ts')) as {
+    isDefaultBotBooting?: (botSurface: boolean, selectedSessionId: string | null, loadState?: string) => boolean;
+  };
+  assert.equal(typeof playNeedsModelSetup, 'function', 'expected playNeedsModelSetup export');
+  assert.equal(typeof isDefaultBotBooting, 'function', 'expected isDefaultBotBooting export');
+
+  assert.equal(playNeedsModelSetup!(null), false);
+  assert.equal(playNeedsModelSetup!(undefined), false);
+  assert.equal(
+    playNeedsModelSetup!({
+      catalog: { providers: [], defaultRef: null, updatedAt: '' },
+      options: [],
+      effective: { defaultRef: null, source: 'none' },
+      persisted: false,
+    }),
+    true
+  );
+  assert.equal(
+    playNeedsModelSetup!({
+      catalog: {
+        providers: [{
+          id: 'p1', name: 'Local', kind: 'openai-compatible', baseUrl: 'http://127.0.0.1:8000/v1',
+          enabled: true, hasApiKey: true, models: [{ id: 'm1', name: 'M1', enabled: true }],
+        }],
+        defaultRef: { providerId: 'p1', modelId: 'm1' },
+        updatedAt: '',
+      },
+      options: [],
+      effective: { defaultRef: { providerId: 'p1', modelId: 'm1' }, source: 'catalog' },
+      persisted: true,
+    }),
+    false
+  );
+
+  assert.equal(isDefaultBotBooting!(true, null, 'idle'), true);
+  assert.equal(isDefaultBotBooting!(true, null, 'loading'), true);
+  assert.equal(isDefaultBotBooting!(true, null, 'ready'), false);
+  assert.equal(isDefaultBotBooting!(true, null, 'error'), false);
+  assert.equal(isDefaultBotBooting!(true, null, undefined), false);
+  assert.equal(isDefaultBotBooting!(true, 'sess-1', 'loading'), false);
+  assert.equal(isDefaultBotBooting!(false, null, 'loading'), false);
+
+  const usePlayChatSrc = readFileSync(join(here, 'usePlayChat.ts'), 'utf8');
+  assert.match(usePlayChatSrc, /needsModelSetup:\s*playNeedsModelSetup\(modelCatalog\)/);
+  const playTranscriptSrc = readFileSync(join(here, 'PlayTranscript.tsx'), 'utf8');
+  assert.match(playTranscriptSrc, /isDefaultBotBooting\(/);
+});
+
+test('Play right info rail hides while a Bot Group Room is open and preserves user preference on Bot return [AC:full-workbench-boot-and-group-rail#AC-2]', () => {
+  const { isPlayRailHidden } = loader.load(join(webRoot, 'lib/play-rail-open.ts')) as {
+    isPlayRailHidden?: (railCollapsed: boolean, botSurface: boolean, openGroupId: string | null) => boolean;
+  };
+  assert.equal(typeof isPlayRailHidden, 'function', 'expected isPlayRailHidden export');
+
+  assert.equal(isPlayRailHidden!(false, true, null), false);
+  assert.equal(isPlayRailHidden!(false, true, 'room-jarvis'), true);
+  assert.equal(isPlayRailHidden!(true, true, null), true);
+  assert.equal(isPlayRailHidden!(true, true, 'room-jarvis'), true);
+  assert.equal(isPlayRailHidden!(false, false, 'room-jarvis'), false);
+
+  const playPanelSrc = readFileSync(join(here, 'PlayPanel.tsx'), 'utf8');
+  assert.match(playPanelSrc, /const railHidden = isPlayRailHidden\(railCollapsed, botSurface, openGroupId\);/);
+  assert.match(playPanelSrc, /<aside className="play-rail" hidden=\{railHidden\}>/);
+  assert.match(playPanelSrc, /play-layout--rail\$\{railHidden \? ' is-rail-collapsed' : ''\}/);
+});

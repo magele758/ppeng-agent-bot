@@ -236,6 +236,11 @@ export function catalogNeedsSetup(data: ModelProvidersResponse | null | undefine
   return catalogToPickerOptions(data).length === 0;
 }
 
+/** True only after the model catalog has hydrated and contains no configured models. */
+export function playNeedsModelSetup(data: ModelProvidersResponse | null | undefined): boolean {
+  return data != null && catalogNeedsSetup(data);
+}
+
 export function parseSessionModelRef(metadata: Record<string, unknown> | undefined): ModelRef | undefined {
   const raw = metadata?.modelRef;
   if (!raw || typeof raw !== 'object') return undefined;
