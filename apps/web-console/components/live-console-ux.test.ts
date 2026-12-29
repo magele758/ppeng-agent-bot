@@ -173,3 +173,34 @@ test('Play right info rail hides while a Bot Group Room is open and preserves us
   assert.match(playPanelSrc, /<aside className="play-rail" hidden=\{railHidden\}>/);
   assert.match(playPanelSrc, /play-layout--rail\$\{railHidden \? ' is-rail-collapsed' : ''\}/);
 });
+
+test('LiteSidebar suppresses empty Bot and session placeholders until bootstrap finishes [AC:lite-sidebar-loading-empty#AC-1]', () => {
+  const { LiteSidebar } = loader.load(join(here, 'lite/LiteSidebar.tsx')) as {
+    LiteSidebar: React.ComponentType<Record<string, unknown>>;
+  };
+  const baseProps = {
+    bots: [],
+    sessions: [],
+    selectedSessionId: null,
+    activeBotId: null,
+    searchQuery: '',
+    collapsed: false,
+    mobileOpen: false,
+    onSearchChange: () => undefined,
+    onClose: () => undefined,
+    onNewChat: () => undefined,
+    onSelectSession: () => undefined,
+    onOpenBot: () => undefined,
+    onDeleteSession: () => undefined,
+  };
+  const loadingHtml = renderToStaticMarkup(React.createElement(LiteSidebar, { ...baseProps, loaded: false }));
+  assert.doesNotMatch(loadingHtml, /暂无可用 Bot/);
+  assert.doesNotMatch(loadingHtml, /还没有对话记录/);
+
+  const emptyHtml = renderToStaticMarkup(React.createElement(LiteSidebar, { ...baseProps, loaded: true }));
+  assert.match(emptyHtml, /暂无可用 Bot/);
+  assert.match(emptyHtml, /还没有对话记录/);
+
+  const workspaceSrc = readFileSync(join(here, 'lite/LiteWorkspace.tsx'), 'utf8');
+  assert.match(workspaceSrc, /loaded=\{workspace\.overviewLoaded\}/);
+});

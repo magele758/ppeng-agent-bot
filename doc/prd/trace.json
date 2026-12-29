@@ -3967,6 +3967,13 @@
       ]
     },
     {
+      "id": "lite-sidebar-loading-empty",
+      "title": "Lite 侧边栏首屏加载期间不闪烁空态提示",
+      "tests": [
+        "apps/web-console/components/live-console-ux.test.ts"
+      ]
+    },
+    {
       "id": "live-bot-quality",
       "title": "真实 Bot 任务评估与版本准入",
       "tests": [

@@ -3490,6 +3490,12 @@ iCloud 知识库目录可以保存，不存在的目录要说明找不到
 - `apps/web-console/styles/lite.test.ts`
 - `e2e/lite-console.spec.ts`
 
+### lite-sidebar-loading-empty
+
+Lite 侧边栏首屏加载期间不闪烁空态提示
+
+- `apps/web-console/components/live-console-ux.test.ts`
+
 ### live-bot-quality
 
 真实 Bot 任务评估与版本准入

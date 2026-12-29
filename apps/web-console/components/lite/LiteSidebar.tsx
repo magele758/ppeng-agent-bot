@@ -30,6 +30,7 @@ import {
 export interface LiteSidebarProps {
   bots: readonly BotInfo[];
   sessions: readonly SessionSummary[];
+  loaded?: boolean;
   selectedSessionId: string | null;
   activeBotId: string | null;
   searchQuery: string;
@@ -73,6 +74,7 @@ export function LiteSidebar(props: LiteSidebarProps) {
         <div className="lite-sidebar__scroll">
           <BotSection
             bots={props.bots}
+            loaded={props.loaded ?? true}
             activeBotId={props.activeBotId}
             selectedSessionId={props.selectedSessionId}
             onOpenBot={props.onOpenBot}
@@ -80,6 +82,7 @@ export function LiteSidebar(props: LiteSidebarProps) {
           <SessionSection
             sessions={props.sessions}
             bots={props.bots}
+            loaded={props.loaded ?? true}
             query={props.searchQuery}
             selectedSessionId={props.selectedSessionId}
             pendingDeleteId={pendingDeleteId}
@@ -201,11 +204,13 @@ function SearchClear({ query, onClear }: { query: string; onClear: () => void })
 
 function BotSection({
   bots,
+  loaded,
   activeBotId,
   selectedSessionId,
   onOpenBot,
 }: {
   bots: readonly BotInfo[];
+  loaded: boolean;
   activeBotId: string | null;
   selectedSessionId: string | null;
   onOpenBot: (botId: string) => void;
@@ -220,6 +225,7 @@ function BotSection({
       </div>
       <BotList
         bots={visible}
+        loaded={loaded}
         activeBotId={activeBotId}
         selectedSessionId={selectedSessionId}
         onOpenBot={onOpenBot}
@@ -230,17 +236,19 @@ function BotSection({
 
 function BotList({
   bots,
+  loaded,
   activeBotId,
   selectedSessionId,
   onOpenBot,
 }: {
   bots: readonly BotInfo[];
+  loaded: boolean;
   activeBotId: string | null;
   selectedSessionId: string | null;
   onOpenBot: (botId: string) => void;
 }) {
   const { t } = useI18n();
-  if (bots.length === 0) return <p className="lite-sidebar__empty">{t('lite.emptyBots')}</p>;
+  if (bots.length === 0) return loaded ? <p className="lite-sidebar__empty">{t('lite.emptyBots')}</p> : null;
   return (
     <ul className="lite-bot-list">
       {bots.map((bot) => (
@@ -282,6 +290,7 @@ function BotRow({
 function SessionSection({
   sessions,
   bots,
+  loaded,
   query,
   selectedSessionId,
   pendingDeleteId,
@@ -292,6 +301,7 @@ function SessionSection({
 }: {
   sessions: readonly SessionSummary[];
   bots: readonly BotInfo[];
+  loaded: boolean;
   query: string;
   selectedSessionId: string | null;
   pendingDeleteId: string | null;
@@ -308,7 +318,7 @@ function SessionSection({
       <div className="lite-sidebar__section-head">
         <h2 className="lite-sidebar__section-title">{t('lite.sectionRecent')}</h2>
       </div>
-      <EmptyCopy messageKey={liteSessionsEmptyKey(query, visible.length)} />
+      <EmptyCopy messageKey={loaded ? liteSessionsEmptyKey(query, visible.length) : null} />
       {groups.map((group) => (
         <SessionGroup
           key={group.key}

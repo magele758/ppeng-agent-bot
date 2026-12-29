@@ -8,12 +8,16 @@ const EMPTY_OVERVIEW: LiteBootstrapData = { sessions: [], bots: [], modelProvide
 
 export function useLiteOverview() {
   const [data, setData] = useState(EMPTY_OVERVIEW);
+  const [loaded, setLoaded] = useState(false);
   const revision = useRef(0);
 
   const refresh = useCallback(async (poll = false) => {
     const request = ++revision.current;
     const snapshot = await fetchLiteBootstrap(poll);
-    if (request === revision.current) setData(snapshot);
+    if (request === revision.current) {
+      setData(snapshot);
+      setLoaded(true);
+    }
   }, []);
 
   const recordSession = useCallback((session: SessionSummary) => {
@@ -35,7 +39,7 @@ export function useLiteOverview() {
     setData((previous) => ({ ...previous, approvals: previous.approvals.filter(({ id }) => id !== approvalId) }));
   };
 
-  return { ...data, refresh, recordSession, commitSession, removeSession, removeApproval };
+  return { ...data, loaded, refresh, recordSession, commitSession, removeSession, removeApproval };
 }
 
 function putSession(sessions: SessionSummary[], session: SessionSummary): SessionSummary[] {
