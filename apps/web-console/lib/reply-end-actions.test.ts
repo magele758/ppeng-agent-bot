@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupReplySlots } from './reply-hover-run.ts';
+import { groupReplySlots, MAX_FOLDED_REPLY_RUN_SLOTS } from './reply-hover-run.ts';
 import { assistantActionsHeld, liveReplyHoldIndex, replyActionsHeld } from './reply-end-actions.ts';
 import type { FeedSlot } from './feed-window.ts';
 import type { ChatMessage } from './types.ts';
@@ -30,6 +30,23 @@ test('多段回复只在最后一段挂一组操作 [AC:turn-end-actions#AC-1] [
   assert.equal(run?.replyRun?.text, '已读取配置。\n\n检查完成。');
   assert.equal(run?.replyRun?.last.createdAt, '2026-11-10T07:50:00Z');
   assert.equal(grouped.filter((item) => item.replyRun).length, 1);
+});
+
+test('超长连续助手消息保持独立虚拟化行且共享末尾整条操作 [AC:bot-workspace-interaction-polish#AC-16] [AC:turn-end-actions#AC-1]', () => {
+  const count = MAX_FOLDED_REPLY_RUN_SLOTS + 6;
+  const messages = Array.from({ length: count }, (_, index) =>
+    message('assistant', `第 ${index + 1} 段`, index === count - 1 ? '2026-11-10T08:00:00Z' : undefined)
+  );
+  const grouped = groupReplySlots(messages.map((_, index) => slot(index)), messages, false);
+  assert.equal(grouped.length, count);
+  assert.equal(grouped.every((item) => item.kind === 'message'), true);
+  const sharedRun = grouped[0]?.replyRun;
+  assert.ok(sharedRun);
+  assert.equal(sharedRun.first, 0);
+  assert.equal(sharedRun.end, count - 1);
+  assert.equal(sharedRun.last.createdAt, '2026-11-10T08:00:00Z');
+  assert.equal(sharedRun.messageIds.length, count);
+  assert.equal(grouped.every((item) => item.replyRun === sharedRun), true);
 });
 
 test('还在输出的这一轮不显示末尾操作 [AC:turn-end-actions#AC-2]', () => {

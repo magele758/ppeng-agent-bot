@@ -32,8 +32,22 @@ import { SkillCaptureCards } from './SkillCaptureCards';
 import type { usePlayChat } from './usePlayChat';
 
 type Chat = ReturnType<typeof usePlayChat>;
+type TranscriptChatInput = Pick<
+  Chat,
+  | 'displayMessages'
+  | 'sessionMessages'
+  | 'transcriptReady'
+  | 'loadedTranscriptSessionId'
+  | 'optimisticUser'
+  | 'streamOverlay'
+  | 'waitTyping'
+  | 'heldAssistantText'
+  | 'steerStreamPrefix'
+>;
 type Calls = ReturnType<typeof indexToolCalls>;
 type Anchors = ReturnType<typeof anchorApprovals<ApprovalItem>>;
+
+const EMPTY_CHILD_TASKS: readonly ChildTaskStreamEntry[] = [];
 
 export function PlayTranscript(props: {
   layoutKey?: string;
@@ -53,12 +67,12 @@ export function PlayTranscript(props: {
   onOpenChildTask?: (sessionId: string) => void;
   sessionBrief?: boolean;
 }) {
-  const view = transcriptView(props.chat, props.sessionApprovals, props.turnFeedStatLines, props.selectedSessionId, props.childTaskEntries ?? []);
+  const childTaskEntries = props.childTaskEntries ?? EMPTY_CHILD_TASKS;
+  const view = useTranscriptModel(props.chat, props.sessionApprovals, props.turnFeedStatLines, props.selectedSessionId, childTaskEntries);
   const brief = Boolean(props.sessionBrief) && !props.chat.showModelView;
-  const slots = rowsForSessionBrief(brief, view.slots, view.messages).map((row) =>
-    row.type === 'slot' ? row.slot : { key: row.key, kind: 'brief-note' as const, briefCount: row.count, folded: row.slots }
-  );
+  const slots = useBriefSlots(brief, view);
   const continued = useContinuedAssistant(slots, view);
+  const groupedSlots = useGroupedReplySlots(slots, view.messages, brief);
   return (
     <AssistantNameContext.Provider value={transcriptBotName(props.botSurface, props.replyQuoteBot)}>
     <UserMessageActionsContext.Provider value={{ retry: props.chat.retryUserMessage, busy: props.chat.messageRetryBusy }}>
@@ -68,7 +82,7 @@ export function PlayTranscript(props: {
       <ChatFeedWindow
         layoutKey={props.layoutKey}
         scrollerRef={props.chat.playMessagesRef}
-        slots={groupReplySlots(slots, view.messages, brief)}
+        slots={groupedSlots}
         renderSlot={(slot) => renderReplySlot(slot, child => renderTranscriptSlot(child, view, props, brief))}
         stickToBottomRef={props.chat.playStickToBottomRef}
         scrollIntentRef={props.chat.feedScrollIntentRef}
@@ -95,8 +109,77 @@ export function PlayTranscript(props: {
   );
 }
 
+function useTranscriptModel(
+  chat: Chat,
+  approvals: ApprovalItem[],
+  lines: Array<string | null>,
+  selectedSessionId: string | null,
+  childTasks: readonly ChildTaskStreamEntry[]
+): TranscriptModel {
+  const {
+    displayMessages,
+    sessionMessages,
+    transcriptReady,
+    loadedTranscriptSessionId,
+    optimisticUser,
+    streamOverlay,
+    waitTyping,
+    heldAssistantText,
+    steerStreamPrefix
+  } = chat;
+  return useMemo(
+    () => transcriptView(
+      {
+        displayMessages,
+        sessionMessages,
+        transcriptReady,
+        loadedTranscriptSessionId,
+        optimisticUser,
+        streamOverlay,
+        waitTyping,
+        heldAssistantText,
+        steerStreamPrefix
+      },
+      approvals,
+      lines,
+      selectedSessionId,
+      childTasks
+    ),
+    [
+      displayMessages,
+      sessionMessages,
+      transcriptReady,
+      loadedTranscriptSessionId,
+      optimisticUser,
+      streamOverlay,
+      waitTyping,
+      heldAssistantText,
+      steerStreamPrefix,
+      approvals,
+      lines,
+      selectedSessionId,
+      childTasks
+    ]
+  );
+}
+
+function toBriefSlot(row: ReturnType<typeof rowsForSessionBrief<FeedSlot>>[number]): FeedSlot {
+  return row.type === 'slot' ? row.slot : { key: row.key, kind: 'brief-note' as const, briefCount: row.count, folded: row.slots };
+}
+
+function useBriefSlots(brief: boolean, view: TranscriptModel): FeedSlot[] {
+  return useMemo(() => rowsForSessionBrief(brief, view.slots, view.messages).map(toBriefSlot), [brief, view]);
+}
+
+function useGroupedReplySlots(slots: FeedSlot[], messages: ChatMessage[], brief: boolean): FeedSlot[] {
+  return useMemo(() => groupReplySlots(slots, messages, brief), [slots, messages, brief]);
+}
+
 function renderReplySlot(slot: FeedSlot, render: (child: FeedSlot) => ReactNode) {
   if (!slot.replyRun) return render(slot);
+  if (slot.kind !== 'reply-run') {
+    return <ReplyRunContext.Provider value={slot.replyRun}>{render(slot)}</ReplyRunContext.Provider>;
+  }
   return <ReplyRunContext.Provider value={slot.replyRun}>
     <div className="chat-reply-run">
       {slot.folded?.map(child => <Fragment key={child.key}>{render(child)}</Fragment>)}
@@ -279,7 +362,7 @@ interface TranscriptModel {
 }
 
 function transcriptView(
-  chat: Chat,
+  chat: TranscriptChatInput,
   approvals: ApprovalItem[],
   lines: Array<string | null>,
   selectedSessionId: string | null,
@@ -305,7 +388,7 @@ function transcriptView(
   };
 }
 
-function feedIsEmpty(chat: Chat, selectedSessionId: string | null): boolean {
+function feedIsEmpty(chat: TranscriptChatInput, selectedSessionId: string | null): boolean {
   if (transcriptIsLoading(chat, selectedSessionId)) return false;
   return !chat.optimisticUser && chat.sessionMessages.length === 0 && !chat.streamOverlay && !chat.waitTyping && !chat.heldAssistantText;
 }
@@ -319,7 +402,7 @@ function toolSites(segments: ReadonlyArray<{ kind: string; name?: string; toolCa
   return sites;
 }
 
-function slotsFor(messages: ChatMessage[], lines: Array<string | null>, chat: Chat, anchors: Anchors): FeedSlot[] {
+function slotsFor(messages: ChatMessage[], lines: Array<string | null>, chat: TranscriptChatInput, anchors: Anchors): FeedSlot[] {
   const turns = sliceConversationTurns(messages as Array<{ role?: string; createdAt?: unknown }>);
   const segmentCount = chat.streamOverlay?.segments.length ?? 0;
   const steerStream = chat.steerStreamPrefix == null ? undefined : steerStreamPlacement(chat.steerStreamPrefix, segmentCount);
@@ -338,7 +421,7 @@ function slotsFor(messages: ChatMessage[], lines: Array<string | null>, chat: Ch
   });
 }
 
-function turnSlot(endIndex: number, turnIndex: number, lines: Array<string | null>, count: number, chat: Chat) {
+function turnSlot(endIndex: number, turnIndex: number, lines: Array<string | null>, count: number, chat: TranscriptChatInput) {
   const liveTail = Boolean(chat.streamOverlay || chat.waitTyping) && !chat.optimisticUser && turnIndex === count - 1;
   return { endIndex, turnIndex, stats: Boolean(lines[turnIndex]), live: liveTail };
 }
