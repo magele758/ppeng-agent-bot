@@ -1,7 +1,7 @@
 {
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
-    "implemented": 554,
+    "implemented": 555,
     "approved": 2,
     "draft": 13,
     "retired": 12
@@ -2449,6 +2449,13 @@
       "requirement": "那就直接落地这套真实模型任务评估和新旧版本对照门禁，先把这次 P0 问题和常见任务做成评估集，用当前配置的 Grok 模型跑一轮基线，做好测试和 review 后提交合并。",
       "verificationStage": "software",
       "file": "acceptance/live-bot-quality.yaml"
+    },
+    {
+      "id": "live-console-perf-and-ux",
+      "title": "本地真实控制台性能瘦身与加载空态/布局修复",
+      "requirement": "基于本地部署 localhost:23000 真实数据与 Skydive 桌面实机回归发现的核心问题做系统修复：\n1. 极简模式与默认 Bot/流式接口避免拉取或泄漏兆字节级内部运行日志；\n2. Bot 详情技能页避免每 5 秒重复拉取全量技能正文，改用摘要 + 变更缓存 + 展开正文按需加载，同时智能体列表支持未变更缓存复用；\n3. 修复极简模式首屏加载前误闪「未配置可用模型」、完整版切换 Bot 与群聊时历史返回前误闪「暂无消息 / 还没有消息」；\n4. 修复 Bot 详情页签换行、右侧窄信息栏页签截断、极简模型菜单长名换行、暗色对比度与飞书配置中英混杂文案。",
+      "verificationStage": "software",
+      "file": "acceptance/live-console-perf-and-ux.yaml"
     },
     {
       "id": "local-source-unlock",

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { withoutRunLogs } from './session-detail-view.js';
 
 export function json(response: ServerResponse<IncomingMessage>, status: number, body: unknown): void {
   response.statusCode = status;
@@ -45,6 +46,21 @@ export function sseInit(response: ServerResponse<IncomingMessage>): void {
   response.flushHeaders?.();
 }
 
+function isSessionSseEvent(event: string): boolean {
+  return event === 'session' || event === 'result';
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function slimSsePayload(event: string, data: unknown): unknown {
+  if (!isSessionSseEvent(event) || !isObjectRecord(data)) return data;
+  if (!isObjectRecord(data.session)) return data;
+  const slim = withoutRunLogs(data.session as { metadata?: Record<string, unknown> });
+  return slim === data.session ? data : { ...data, session: slim };
+}
+
 export function sseSend(
   response: ServerResponse<IncomingMessage>,
   event: string,
@@ -52,7 +68,7 @@ export function sseSend(
 ): void {
   if (response.destroyed || response.writableEnded) return;
   try {
-    response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    response.write(`event: ${event}\ndata: ${JSON.stringify(slimSsePayload(event, data))}\n\n`);
   } catch {
     /* A disconnected client must not fail the run that is still writing. */
   }

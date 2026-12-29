@@ -68,6 +68,21 @@ function CustomPresetNotice({ show }: { show: boolean }) {
   );
 }
 
+function presetButtonStyle(active: boolean) {
+  const base = {
+    display: 'flex', flexDirection: 'column' as const, justifyContent: 'start', alignItems: 'start',
+    gap: 6, padding: '12px 14px', height: '100%', textAlign: 'start' as const, whiteSpace: 'normal' as const,
+    lineHeight: 1.45
+  };
+  if (active) return base;
+  return {
+    ...base,
+    background: 'var(--ui-home-surface, var(--color-surface-base))',
+    color: 'var(--ui-home-text, var(--color-text-primary))',
+    border: '1px solid var(--ui-home-line-strong, var(--color-border-strong))'
+  };
+}
+
 function PresetButton({ id, active, busy, onApply }: {
   id: BehaviorPresetId;
   active: boolean;
@@ -83,11 +98,7 @@ function PresetButton({ id, active, busy, onApply }: {
       aria-pressed={active}
       disabled={busy}
       onClick={() => onApply(id)}
-      style={{
-        display: 'flex', flexDirection: 'column', justifyContent: 'start', alignItems: 'start',
-        gap: 6, padding: '12px 14px', height: '100%', textAlign: 'start', whiteSpace: 'normal',
-        lineHeight: 1.45
-      }}
+      style={presetButtonStyle(active)}
     >
       <strong style={{ fontWeight: 600 }}>{t(`behaviorPresets.${id}.name`)}</strong>
       <span style={{ fontWeight: 400, opacity: 0.9 }}>{t(`behaviorPresets.${id}.tagline`)}</span>

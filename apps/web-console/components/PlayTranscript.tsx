@@ -13,6 +13,7 @@ import { liveReplyHoldIndex } from '@/lib/reply-end-actions';
 import { groupReplySlots } from '@/lib/reply-hover-run';
 import { continuedAssistantIndexes } from '@/lib/assistant-label-run';
 import { buildFeedSlots, steerStreamPlacement, type FeedSlot } from '@/lib/feed-window';
+import { transcriptIsLoading } from '@/lib/live-turn-session';
 import { rowsForSessionBrief, shouldShowSessionBriefBanner, showProcessNote } from '@/lib/session-brief';
 import { SessionBriefDisclosure } from './SessionBriefDisclosure';
 import { formatHash } from '@/lib/nav';
@@ -52,7 +53,7 @@ export function PlayTranscript(props: {
   onOpenChildTask?: (sessionId: string) => void;
   sessionBrief?: boolean;
 }) {
-  const view = transcriptView(props.chat, props.sessionApprovals, props.turnFeedStatLines, Boolean(props.selectedSessionId), props.childTaskEntries ?? []);
+  const view = transcriptView(props.chat, props.sessionApprovals, props.turnFeedStatLines, props.selectedSessionId, props.childTaskEntries ?? []);
   const brief = Boolean(props.sessionBrief) && !props.chat.showModelView;
   const slots = rowsForSessionBrief(brief, view.slots, view.messages).map((row) =>
     row.type === 'slot' ? row.slot : { key: row.key, kind: 'brief-note' as const, briefCount: row.count, folded: row.slots }
@@ -281,19 +282,19 @@ function transcriptView(
   chat: Chat,
   approvals: ApprovalItem[],
   lines: Array<string | null>,
-  selected: boolean,
+  selectedSessionId: string | null,
   childTasks: readonly ChildTaskStreamEntry[]
 ): TranscriptModel {
   const messages = chat.displayMessages;
   const stored = chat.sessionMessages;
-  const empty = feedIsEmpty(chat);
+  const empty = feedIsEmpty(chat, selectedSessionId);
   const source = stored.length ? stored : messages;
   const resolved = indexResolvedToolCallIds(source);
   const anchors = anchorApprovals(messages, approvals, resolved, toolSites(chat.streamOverlay?.segments));
   const childTaskGroups = placeChildTaskEntries(messages.map(feedStamp), childTasks);
   return {
     empty,
-    selected,
+    selected: Boolean(selectedSessionId),
     slots: empty ? [] : withChildTaskSlots(slotsFor(messages, lines, chat, anchors), childTaskGroups),
     messages,
     calls: indexToolCalls(source),
@@ -304,8 +305,8 @@ function transcriptView(
   };
 }
 
-function feedIsEmpty(chat: Chat): boolean {
-  if (chat.transcriptReady === false) return false;
+function feedIsEmpty(chat: Chat, selectedSessionId: string | null): boolean {
+  if (transcriptIsLoading(chat, selectedSessionId)) return false;
   return !chat.optimisticUser && chat.sessionMessages.length === 0 && !chat.streamOverlay && !chat.waitTyping && !chat.heldAssistantText;
 }
 

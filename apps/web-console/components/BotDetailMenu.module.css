@@ -137,6 +137,7 @@
 
 .panel :global(.ag-panel) { min-width: 0; padding: 12px; }
 .panel :global(.ag-input), .panel select, .panel textarea { max-width: 100%; box-sizing: border-box; }
-.panel :global(.bot-settings-tabs) { display: flex; flex-wrap: wrap; gap: 4px; }
+.panel :global(.bot-settings-tabs) { display: flex; flex-wrap: nowrap; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.panel :global(.bot-settings-tabs [role='tab']) { flex: 1 0 auto; white-space: nowrap; padding: 6px 6px; font-size: 12px; text-align: center; }
 .panel :global(.ag-panel__head) { flex-wrap: wrap; }
 .panel :global(.ag-chips) { display: none; }

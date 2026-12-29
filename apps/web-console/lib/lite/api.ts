@@ -48,7 +48,7 @@ function jsonWrite(method: 'POST' | 'PATCH', body: object, signal?: AbortSignal)
 export async function fetchLiteBootstrap(usePoll = false): Promise<LiteBootstrapData> {
   const read = usePoll ? pollApi : api;
   const [sessionList, botList, modelProviders, approvalList] = await Promise.all([
-    read('/api/sessions') as Promise<{ sessions: SessionSummary[] }>,
+    read('/api/sessions?view=summary') as Promise<{ sessions: SessionSummary[] }>,
     read('/api/bots').catch(() => ({ bots: [] })) as Promise<{ bots?: BotInfo[] }>,
     read('/api/model-providers').catch(() => null) as Promise<ModelProvidersResponse | null>,
     read('/api/approvals').catch(() => ({ approvals: [] })) as Promise<{ approvals?: ApprovalItem[] }>

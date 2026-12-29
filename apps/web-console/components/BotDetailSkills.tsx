@@ -67,10 +67,11 @@ function SkillPanel({ botId }: { botId: string }) {
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty || Object.values(sharingDirty).some(Boolean);
   const endpoint = `/api/bots/${encodeURIComponent(botId)}/skills`;
+  const listEndpoint = `${endpoint}?view=summary`;
   const load = useCallback(
     async (reset = false) => {
       try {
-        const result = stampPolicy((await api(endpoint)) as Data);
+        const result = stampPolicy((await api(listEndpoint)) as Data);
         if (alive.current) {
           setData(result);
           if (reset || !dirtyRef.current) setPolicy(result.policy);
@@ -80,7 +81,7 @@ function SkillPanel({ botId }: { botId: string }) {
         if (alive.current) setError(String(e instanceof Error ? e.message : e));
       }
     },
-    [endpoint],
+    [listEndpoint],
   );
   useEffect(() => {
     alive.current = true;
@@ -236,10 +237,7 @@ function SkillPanel({ botId }: { botId: string }) {
             <p>{skill.description}</p>
             <p>{skillMeta(skill, t, botName)}</p>
             <small>{skill.id}</small>
-            <details>
-              <summary>{t("skillProposals.viewBody")}</summary>
-              <pre style={{ whiteSpace: "pre-wrap" }}>{skill.content}</pre>
-            </details>
+            <SkillBodyDisclosure endpoint={endpoint} skill={skill} />
             {skill.canManage && (
               <SkillActions
                 key={`${skill.id}:${skill.revision}`}
@@ -406,6 +404,45 @@ function SkillActions({
       {message && <p role="status">{message}</p>}
     </>
   );
+}
+
+function SkillBodyDisclosure({ endpoint, skill }: { endpoint: string; skill: Skill }) {
+  const { t } = useI18n();
+  const [loaded, setLoaded] = useState<string | undefined>(skill.content);
+  const [loading, setLoading] = useState(false);
+  const content = skill.content ?? loaded;
+  const onToggle = (open: boolean) => {
+    if (!open || content !== undefined || loading) return;
+    setLoading(true);
+    void fetchSkillBody(endpoint, skill.id, setLoaded, setLoading);
+  };
+  return (
+    <details onToggle={(e) => onToggle(e.currentTarget.open)}>
+      <summary>{t("skillProposals.viewBody")}</summary>
+      <pre style={{ whiteSpace: "pre-wrap" }}>{skillBodyText(content, loading, t)}</pre>
+    </details>
+  );
+}
+
+async function fetchSkillBody(
+  endpoint: string,
+  skillId: string,
+  setLoaded: (text: string) => void,
+  setLoading: (busy: boolean) => void,
+): Promise<void> {
+  try {
+    const res = (await api(`${endpoint}?skillId=${encodeURIComponent(skillId)}`)) as { skill?: { content?: string } };
+    setLoaded(typeof res.skill?.content === "string" ? res.skill.content : "");
+  } catch {
+    setLoaded("");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function skillBodyText(content: string | undefined, loading: boolean, t: Translate): string {
+  if (content !== undefined) return content;
+  return loading ? t("skillProposals.loading") : "";
 }
 
 function submittedPins(policy: Policy | undefined): readonly string[] {

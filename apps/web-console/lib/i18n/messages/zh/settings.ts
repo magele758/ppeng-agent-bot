@@ -193,8 +193,8 @@ export const settings = {
     feishu: {
       title: '飞书',
       desc: '事件订阅的校验 Token、加密 Key，以及允许发消息的发送者。',
-      verificationToken: '飞书 Verification Token',
-      encryptKey: '飞书 Encrypt Key',
+      verificationToken: '飞书校验令牌（Verification Token）',
+      encryptKey: '飞书加密密钥（Encrypt Key）',
       allowedSenders: '飞书发送者白名单',
       botId: '飞书绑定 Bot'
     },

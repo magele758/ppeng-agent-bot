@@ -255,7 +255,7 @@ test('Lite discovers Lab sessions, Bots and models and writes session model to t
   assert.deepEqual(view.sessions.map(({ id }) => id).sort(), ['a', 'b']);
   assert.deepEqual(view.bots.map(({ id }) => id), ['writer']);
   assert.deepEqual(view.modelState.effectiveRef, sharedRef);
-  for (const endpoint of ['/api/sessions', '/api/bots', '/api/model-providers', '/api/approvals']) {
+  for (const endpoint of ['/api/sessions?view=summary', '/api/bots', '/api/model-providers', '/api/approvals']) {
     assert.ok(calls.some(([method, path]) => method === 'GET' && path === endpoint), endpoint);
   }
   await view.selectSession('a');

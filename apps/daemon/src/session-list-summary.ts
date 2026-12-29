@@ -4,6 +4,24 @@ import { etagFromState, json, sendIfNotModified } from './http-utils.js';
 
 const META_KEYS = ['botId', 'canonicalBotChat', 'roomId', 'parentSessionId', 'spawnSource', 'botGoalWorker', 'sourceMessageId', 'subagentRole', 'userId', 'tenantId', 'favorited'];
 type ListSession = { id: string; title?: string; mode?: string; status?: string; agentId?: string; background?: boolean; createdAt?: string; updatedAt?: string; metadata?: Record<string, unknown> };
+function boundedString(raw: unknown): string {
+ return typeof raw === 'string' ? raw.trim().slice(0, 256) : '';
+}
+function boundedModelRef(raw: unknown): { providerId: string; modelId: string } | undefined {
+ if (!grantRecord(raw)) return undefined;
+ const rec = raw as { providerId?: unknown; modelId?: unknown };
+ const providerId = boundedString(rec.providerId);
+ const modelId = boundedString(rec.modelId);
+ return providerId && modelId ? { providerId, modelId } : undefined;
+}
+function modelMetaSummary(raw: Record<string, unknown> | undefined): Record<string, { providerId: string; modelId: string }> {
+ const out: Record<string, { providerId: string; modelId: string }> = {};
+ const ref = boundedModelRef(raw?.modelRef);
+ if (ref) out.modelRef = ref;
+ const override = boundedModelRef(raw?.modelOverride);
+ if (override) out.modelOverride = override;
+ return out;
+}
 export function sessionListSummary(session: ListSession) {
  const metadata = {
   ...Object.fromEntries(META_KEYS.flatMap<[string, string | boolean]>(key => {
@@ -11,6 +29,7 @@ export function sessionListSummary(session: ListSession) {
    if (typeof value === 'string') return [[key, value.slice(0, 512)]];
    return typeof value === 'boolean' ? [[key, value]] : [];
   })),
+  ...modelMetaSummary(session.metadata),
   ...grantSummary(session.metadata?.sessionToolGrants)
  };
  return { id: session.id, title: String(session.title ?? '').slice(0, 512), mode: session.mode,

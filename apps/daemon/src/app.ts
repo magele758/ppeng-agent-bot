@@ -24,7 +24,9 @@ import { connectorRoutes } from './routes/connectors.js';
  * Daemon HTTP application: route registry + auth pipeline, without listening
  * or background timers, so tests can drive the real registry in-process.
  */
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { RouteSpec } from './routing.js';
 import { handleGatewayHttp, type GatewayHandleContext } from '@ppeng/agent-capability-gateway';
 import {
   oauthPublicConfig,
@@ -34,7 +36,7 @@ import {
 import { buildRoutePolicy } from './access/policy.js';
 import { checkAuth, hasDaemonBearer } from './auth.js';
 import { evolutionRoutes } from './evolution-api.js';
-import { json } from './http-utils.js';
+import { json, sendIfNotModified } from './http-utils.js';
 import { Router } from './routing.js';
 import { attachmentRoutes } from './routes/attachments.js';
 import { libraryPickRoutes } from './routes/library-pick.js';
@@ -110,13 +112,29 @@ export interface DaemonAppDeps {
   admit?: (request: IncomingMessage, response: ServerResponse<IncomingMessage>, url: URL) => boolean;
 }
 
+export function withAgentsEtag(routes: RouteSpec[], runtime: Pick<RawAgentRuntime, 'ensureBuiltinAgentsSynced' | 'listAgents'>): RouteSpec[] {
+  return routes.map((route) => {
+    if (route.method !== 'GET' || route.pattern !== '/api/agents') return route;
+    return {
+      ...route,
+      handler: ({ request, response }) => {
+        runtime.ensureBuiltinAgentsSynced();
+        const agents = runtime.listAgents();
+        const etag = 'W/"agents-' + createHash('sha256').update(JSON.stringify(agents)).digest('hex') + '"';
+        if (request && sendIfNotModified(request, response, etag)) return;
+        json(response, 200, { agents });
+      }
+    };
+  });
+}
+
 export function buildDaemonRouter(deps: DaemonAppDeps): Router {
   const { runtime, env, repoRoot } = deps;
   const policy = buildRoutePolicy({ runtime, owners: runtime.store.resourceOwners() });
   return new Router({ applyCors: deps.applyCors, readBody: deps.readBody, policy })
     .addAll(authRoutes({ runtime, authStore: deps.authStore, env }))
     .add(magpieCacheRoute(runtime.stateDir, deps.env))
-    .addAll(miscRoutes(runtime, { pkgName: deps.pkgName, pkgVersion: deps.pkgVersion }))
+    .addAll(withAgentsEtag(miscRoutes(runtime, { pkgName: deps.pkgName, pkgVersion: deps.pkgVersion }), runtime))
     .addAll(sessionsRoutes(runtime))
     .addAll(sidechatRoutes(runtime,env))
     .addAll(composerHintRoutes(runtime))

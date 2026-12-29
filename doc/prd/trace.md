@@ -3488,6 +3488,13 @@ iCloud 知识库目录可以保存，不存在的目录要说明找不到
 
 - `scripts/test/live-bot-quality.test.mjs`
 
+### live-console-perf-and-ux
+
+本地真实控制台性能瘦身与加载空态/布局修复
+
+- `apps/daemon/test/live-console-perf.test.ts`
+- `apps/web-console/components/live-console-ux.test.ts`
+
 ### local-source-unlock
 
 本机只读命令在批准后能真正执行（来源范围审批匹配、审批卡、已保存 direct 不再 Auto-review）

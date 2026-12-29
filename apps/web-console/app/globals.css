@@ -597,7 +597,7 @@ body,
 }
 /* ===== Lab control-surface (P0–P3) ===== */
 .play-layout--rail {
-  grid-template-columns: clamp(200px, 220px, 260px) minmax(0, 1fr) clamp(240px, 280px, 320px);
+  grid-template-columns: clamp(200px, 220px, 260px) minmax(0, 1fr) clamp(268px, 300px, 340px);
 }
 @media (max-width: 1100px) {
   .play-layout--rail {
@@ -892,21 +892,21 @@ body,
 }
 .play-rail__tabs {
   display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--color-border-strong);
 }
 .play-rail__tab {
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 auto;
   padding: 8px 6px;
   font-size: 12px;
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  opacity: 0.7;
+  opacity: 0.78;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .play-rail__tab.active {
   opacity: 1;
@@ -2227,7 +2227,7 @@ details.trace-row,
 
 /* Bot workspace: readable content and compact, named actions. */
 .play-layout--rail.is-rail-collapsed { grid-template-columns: clamp(180px, 220px, 260px) minmax(0, 1fr); }
-.play-layout--rail.is-sidebar-collapsed { grid-template-columns: minmax(0, 1fr) clamp(240px, 280px, 320px); }
+.play-layout--rail.is-sidebar-collapsed { grid-template-columns: minmax(0, 1fr) clamp(268px, 300px, 340px); }
 .play-layout--rail.is-sidebar-collapsed > .play-sidebar { display: none; }
 .play-layout--rail.is-sidebar-collapsed.is-rail-collapsed { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 1100px) {
