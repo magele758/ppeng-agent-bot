@@ -3158,6 +3158,12 @@ Fake-IP 策略与网页搜索设置接线
 
 - `apps/web-console/lib/ftue-wave3.test.ts`
 
+### full-workbench-boot-and-group-rail
+
+Full 工作台启动无误报空态与群聊隐藏右侧 Bot 信息栏
+
+- `apps/web-console/components/live-console-ux.test.ts`
+
 ### gateway-im-security
 
 IM 网关入站安全（验签、去重、白名单、Bot 路由）

@@ -128,10 +128,10 @@ import {
   permissionToAutonomy
 } from '@/lib/session-chrome';
 import {
-  catalogNeedsSetup,
   catalogToPickerOptions,
   decodeModelValue,
   encodeModelValue,
+  playNeedsModelSetup,
   resolvePickerModelRef,
   type ModelPickerOption,
   type ModelRef,
@@ -2913,7 +2913,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     modelOptions,
     modelRef,
     modelCatalog,
-    needsModelSetup: catalogNeedsSetup(modelCatalog),
+    needsModelSetup: playNeedsModelSetup(modelCatalog),
     applyModelCatalog,
     saveModelRef,
     encodeModelValue,

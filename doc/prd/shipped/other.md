@@ -462,6 +462,11 @@ never the old blind slice.
 
 分三批按顺序全修完。第三批打磨设置页、配色统一、空白页引导、记忆与复盘体验，以及全站中文人话化。
 
+## full-workbench-boot-and-group-rail
+Full 工作台启动无误报空态与群聊隐藏右侧 Bot 信息栏
+
+别用额外的端口的了，就用我本地部署的localhost:23000的服务，来做核心功能自动化回归，配合skydive，来看看核心功能，来发现问题和解决问题
+
 ## functional-group-disclosure
 Bot 侧栏功能分组折叠与展开
 

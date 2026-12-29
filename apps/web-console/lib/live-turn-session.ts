@@ -106,6 +106,16 @@ export function transcriptIsLoading(
   return chat.loadedTranscriptSessionId !== selectedSessionId;
 }
 
+/** True on the Bot surface while the initial default Bot bootstrap is still in flight. */
+export function isDefaultBotBooting(
+  botSurface: boolean,
+  selectedSessionId: string | null | undefined,
+  loadState: string | undefined
+): boolean {
+  if (!botSurface || selectedSessionId) return false;
+  return loadState === 'idle' || loadState === 'loading';
+}
+
 /**
  * What the main transcript should draw for the selected session.
  * Messages loaded for another session stay off screen, including text that
