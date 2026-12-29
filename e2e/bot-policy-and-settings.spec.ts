@@ -395,7 +395,7 @@ test.describe('Bot settings flow', () => {
     await page.route('**/api/bots', (route) => route.fulfill({
       json: { bots: [bot, { id: 'share-target', name: 'Share target', agentId: 'general' }] }
     }));
-    await page.route(`**/api/bots/${bot.id}/skills`, (route) => route.fulfill({
+    await page.route(new RegExp(`/api/bots/${bot.id}/skills(?:\\?|$)`), (route) => route.fulfill({
       json: {
         policy: { mode: 'all', ids: [] },
         revision: 'r1',

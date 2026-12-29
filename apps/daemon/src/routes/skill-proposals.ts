@@ -8,6 +8,7 @@
  *   POST      /api/skill-proposals/:id/revoke   approved only: delete the installed skill, mark revoked
  */
 
+import { createHash } from 'node:crypto';
 import type { RawAgentRuntime } from '@ppeng/agent-core';
 import {
   ConflictError,
@@ -31,7 +32,7 @@ import {
   type SkillProposalStatus
 } from '@ppeng/agent-core';
 import type { RouteSpec } from '../routing.js';
-import { json } from '../http-utils.js';
+import { json, sendIfNotModified } from '../http-utils.js';
 import { guardSession } from '../session-guard.js';
 
 const STATUSES: readonly SkillProposalStatus[] = ['pending', 'approved', 'rejected', 'revoked'];
@@ -133,12 +134,15 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     const operations = runtime.skillManagement.listForBot(id);
     const captures = runtime.listSessions().filter(s=>s.metadata?.botId===id).flatMap(s=>runtime.skillCaptures.list(s.id)).filter(c=>!operations.some(o=>o.captureId===c.id)).map(c=>({id:c.id,name:c.name,ownerBotId:id,input:{action:c.kind==='new'?'create':'update'},authorization:c.status==='pending'||c.status==='rejected'?'pending':'confirmation',status:c.status,updatedAt:c.updatedAt,error:c.error}));
     const persisted = persistedPolicyState(id);
-    const enrichedSkills = skills.map((s, index) => ({
-      ...s,
-      preloaded: savedPreload.has(s.id),
-      enabled: effectiveIds.has(s.id) && (!allowed?.length || allowed.some(a => [s.name,s.id].includes(a))),
-      blockedBotIds: blockedBySkill[index] ?? []
-    }));
+    const enrichedSkills = skills.map((s, index) => {
+      const { promptFragment: _unusedPromptFragment, ...skillRest } = s as Record<string, unknown> & typeof s;
+      return {
+        ...skillRest,
+        preloaded: savedPreload.has(s.id),
+        enabled: effectiveIds.has(s.id) && (!allowed?.length || allowed.some(a => [s.name,s.id].includes(a))),
+        blockedBotIds: blockedBySkill[index] ?? []
+      };
+    });
     return {
       persisted,
       payload: {
@@ -151,8 +155,33 @@ export function skillProposalRoutes(runtime: RawAgentRuntime): RouteSpec[] {
     };
   };
   const catalog = async (id: string) => (await catalogState(id)).payload;
+  const summarizeSkill = (skill: Record<string, unknown>) => {
+    const { content, ...rest } = skill;
+    return { ...rest, hasContent: typeof content === 'string' && content.length > 0 };
+  };
+  const skillEtag = (tag: string) => 'W/"bot-skills-' + createHash('sha256').update(tag).digest('hex') + '"';
   return [
-    {method:'GET',pattern:'/api/bots/:id/skills',handler:async({requireParam,response})=>json(response,200,await catalog(requireParam('id')))},
+    {method:'GET',pattern:'/api/bots/:id/skills',handler:async({requireParam,request,url,response})=>{
+      const id = requireParam('id');
+      const data = await catalog(id);
+      const skillId = url?.searchParams.get('skillId')?.trim();
+      if (skillId) {
+        const match = data.skills.find((s) => s.id === skillId);
+        if (!match) throw new NotFoundError('skill');
+        const etag = skillEtag(`content:${id}:${match.id}:${match.revision}`);
+        if (request && sendIfNotModified(request, response, etag)) return;
+        json(response, 200, { skill: { id: match.id, revision: match.revision, content: typeof match.content === 'string' ? match.content : '' } });
+        return;
+      }
+      const view = url?.searchParams.get('view') === 'summary' ? 'summary' : 'full';
+      const etag = skillEtag(`${view}:${id}:${data.revision}`);
+      if (request && sendIfNotModified(request, response, etag)) return;
+      if (view === 'summary') {
+        json(response, 200, { ...data, skills: data.skills.map(summarizeSkill) });
+        return;
+      }
+      json(response, 200, data);
+    }},
     {method:'PATCH',pattern:'/api/bots/:id/skills',handler:async({requireParam,readBody,response})=>{
       const id=requireParam('id');const body=await readBody() as {policy:{mode:string;ids:string[];preloadIds?:unknown};revision:string};
       const { payload: current, persisted: expectedPersisted } = await catalogState(id);

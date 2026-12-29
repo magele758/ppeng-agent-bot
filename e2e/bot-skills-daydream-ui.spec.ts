@@ -274,7 +274,7 @@ async function setupBotSkillsMocks(
 
   await installBaseApiMocks(page, { locale: options.locale });
 
-  await page.route(/\/api\/bots\/[ab]\/skills$/, async (route) => {
+  await page.route(/\/api\/bots\/[ab]\/skills(?:\?|$)/, async (route) => {
     const req = route.request();
     if (req.method() === 'PATCH') {
       if (patchConflictError) {

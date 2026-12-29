@@ -25,6 +25,10 @@ export interface LiteModelPickerProps {
   onSelect: (ref: ModelRef) => void;
 }
 
+function pickerNeedsSetup(state: Pick<LiteModelCatalogState, 'loaded' | 'needsSetup'>): boolean {
+  return state.loaded && state.needsSetup;
+}
+
 /** Shared catalog picker. Env fallback models stay hidden. Setup jumps to the full console. */
 export function LiteModelPicker({ modelState, locked, onSelect }: LiteModelPickerProps) {
   const { t } = useI18n();
@@ -33,12 +37,13 @@ export function LiteModelPicker({ modelState, locked, onSelect }: LiteModelPicke
   useModelMenuDismiss(open, rootRef, () => setOpen(false));
   const options = visibleLiteModels(modelState.options);
   const selected = findSelectedModel(options, modelState.selectedRef);
+  const needsSetup = pickerNeedsSetup(modelState);
   return (
     <div className="lite-model-picker" ref={rootRef}>
       <ModelTrigger
         open={open}
         locked={locked}
-        label={modelTriggerText(selected, t(emptyModelLabelKey(modelState.needsSetup)))}
+        label={modelTriggerText(selected, t(emptyModelLabelKey(needsSetup)))}
         title={modelTriggerTitle(selected)}
         ariaLabel={t('lite.modelPickerLabel')}
         onToggle={() => toggleModelMenu(locked, setOpen)}
@@ -49,7 +54,7 @@ export function LiteModelPicker({ modelState, locked, onSelect }: LiteModelPicke
         selectedRef={modelState.selectedRef}
         menuLabel={t('lite.modelPickerLabel')}
         setupHref={LITE_FULL_CONSOLE_LINKS.models}
-        setupLabel={t(modelSetupLabelKey(modelState.needsSetup))}
+        setupLabel={t(modelSetupLabelKey(needsSetup))}
         onSelect={(ref) => chooseModel(ref, onSelect, setOpen)}
       />
     </div>
@@ -163,10 +168,11 @@ function ModelOption({
       aria-selected={selected}
       className={modelOptionClass(selected)}
       data-model-value={modelOptionValue(option)}
+      title={`${option.modelId} (${option.providerName})`}
       onClick={() => onSelect({ providerId: option.providerId, modelId: option.modelId })}
     >
-      <span>{option.modelId}</span>
-      <span>{option.providerName}</span>
+      <span className="lite-model-option__name">{option.modelId}</span>
+      <span className="lite-model-option__provider">{option.providerName}</span>
     </button>
   );
 }

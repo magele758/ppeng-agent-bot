@@ -45,6 +45,29 @@ export function sseInit(response: ServerResponse<IncomingMessage>): void {
   response.flushHeaders?.();
 }
 
+function isSessionSseEvent(event: string): boolean {
+  return event === 'session' || event === 'result';
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stripSessionRunLogs(session: Record<string, unknown>): Record<string, unknown> {
+  const metadata = session.metadata;
+  if (!isObjectRecord(metadata)) return session;
+  if (!('eventLog' in metadata) && !('stepCheckpoints' in metadata)) return session;
+  const { eventLog: _e, stepCheckpoints: _s, ...slim } = metadata;
+  return { ...session, metadata: slim };
+}
+
+function slimSsePayload(event: string, data: unknown): unknown {
+  if (!isSessionSseEvent(event) || !isObjectRecord(data)) return data;
+  if (!isObjectRecord(data.session)) return data;
+  const slim = stripSessionRunLogs(data.session);
+  return slim === data.session ? data : { ...data, session: slim };
+}
+
 export function sseSend(
   response: ServerResponse<IncomingMessage>,
   event: string,
@@ -52,7 +75,7 @@ export function sseSend(
 ): void {
   if (response.destroyed || response.writableEnded) return;
   try {
-    response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    response.write(`event: ${event}\ndata: ${JSON.stringify(slimSsePayload(event, data))}\n\n`);
   } catch {
     /* A disconnected client must not fail the run that is still writing. */
   }

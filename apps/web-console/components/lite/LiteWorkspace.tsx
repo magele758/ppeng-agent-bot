@@ -141,6 +141,10 @@ function LiteBotGoalsBar({ workspace }: { workspace: Workspace }) {
   return <BotGoalsCompactBar key={`lite-goals:${botId}:${sessionId}`} botId={botId} sessionId={sessionId} />;
 }
 
+export function liteShowsSetupWarning(state: Pick<Workspace['modelState'], 'loaded' | 'needsSetup'>): boolean {
+  return state.loaded && state.needsSetup;
+}
+
 function WorkspaceConversation({ workspace }: { workspace: Workspace }) {
   const messages = useMemo(() => parseLiteMessages(workspace.messages), [workspace.messages]);
   const feed = useWorkspaceFeed(workspace);
@@ -152,7 +156,7 @@ function WorkspaceConversation({ workspace }: { workspace: Workspace }) {
         optimistic={workspace.optimisticUser}
         liveStream={workspace.liveStream}
         streamVisible={workspace.streamVisible}
-        needsSetup={workspace.modelState.needsSetup}
+        needsSetup={liteShowsSetupWarning(workspace.modelState)}
         hasMore={workspace.hasMoreMessages}
         loadingMore={workspace.loadingMore}
         loadingTranscript={workspace.loadingTranscript}

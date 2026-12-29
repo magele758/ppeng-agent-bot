@@ -96,6 +96,16 @@ export function transcriptBound(
   return loadedSessionId === selectedSessionId;
 }
 
+/** True while a selected session is still waiting for its initial or switched transcript load. */
+export function transcriptIsLoading(
+  chat: { transcriptReady?: boolean; loadedTranscriptSessionId?: string },
+  selectedSessionId: string | null
+): boolean {
+  if (chat.transcriptReady === false) return true;
+  if (!selectedSessionId || typeof chat.loadedTranscriptSessionId !== 'string') return false;
+  return chat.loadedTranscriptSessionId !== selectedSessionId;
+}
+
 /**
  * What the main transcript should draw for the selected session.
  * Messages loaded for another session stay off screen, including text that

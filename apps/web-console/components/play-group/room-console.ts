@@ -71,6 +71,16 @@ export function tileMembersInHeader(count: number): boolean {
   return count <= MEMBER_TILE_LIMIT;
 }
 
+export function showGroupEmptyHint(
+  loadError: boolean,
+  loadedRoomId: string | null,
+  roomId: string,
+  messageCount: number
+): boolean {
+  if (loadError || messageCount > 0) return false;
+  return loadedRoomId === roomId;
+}
+
 export function uniqueMemberIds(ids: readonly string[]): string[] {
   const seen = new Set<string>();
   const next: string[] = [];

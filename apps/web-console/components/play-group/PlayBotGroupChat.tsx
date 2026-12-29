@@ -38,6 +38,7 @@ import {
   pendingApprovalId,
   readRoomGoal,
   roomApprovalMode,
+  showGroupEmptyHint,
   showInlineApprove,
   speakingBotIds,
   uniqueMemberIds,
@@ -271,6 +272,7 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
   const uploadSessionId = hostUploadSessionId(room, bots);
   const media = useGroupMediaDraft(uploadSessionId, roomId, setError);
   const [loadError, setLoadError] = useState(false);
+  const [loadedRoomId, setLoadedRoomId] = useState<string | null>(null);
   const messagesRef = useRef<RoomMessage[]>([]);
   const roomIdRef = useRef(roomId);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -318,6 +320,7 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
     ];
     if (roomIdRef.current !== id) return;
     applyHistory(history, older);
+    setLoadedRoomId(id);
     const turns = Array.isArray(turnData.turns) ? turnData.turns : [];
     setTurns((prev) => (sameData(prev, turns) ? prev : turns));
     setRoom((prev) => (sameData(prev, current.room) ? prev : current.room));
@@ -337,6 +340,7 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
   useEffect(() => {
     messagesRef.current = [];
     setMessages([]);
+    setLoadedRoomId(null);
     setRoom(null);
     setModels(null);
     setTurns([]);
@@ -635,7 +639,7 @@ export function PlayBotGroupChat({ roomId, bots, onOpenWork }: { roomId: string;
           <div className="chat-feed" role="log" ref={feedRef} aria-label={t('play.group.transcript')}>
             <div className="chat-feed__track">
               {loadError ? <p className="play-group-error">{t('play.group.loadFailed')}</p> : null}
-              {!loadError && messages.length === 0 ? <p className="play-group-hint">{t('play.group.noMessages')}</p> : null}
+              {showGroupEmptyHint(loadError, loadedRoomId, roomId, messages.length) ? <p className="play-group-hint">{t('play.group.noMessages')}</p> : null}
               {messages.map((message) => {
                 const name = senderName(message, bots, t('play.me'));
                 const mood = groupMessageMood(message, lastFromLive?.id, workStates);
