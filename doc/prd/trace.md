@@ -266,6 +266,7 @@ Bot 技能面板布局清晰且适应窄屏
 Bot 工作台引用、任务通知、上下文与长会话体验优化
 
 - `apps/web-console/lib/feed-window.test.ts`
+- `apps/web-console/lib/reply-end-actions.test.ts`
 - `e2e/bot-draft-and-chat-ux.spec.ts`
 - `packages/core/test/bot-functional-groups.test.js`
 - `packages/core/test/normal-request-budget.test.js`
@@ -1128,6 +1129,7 @@ Bot 当轮任务和目标审查归属
 Bot 工作台引用、任务通知、上下文与长会话体验优化
 
 - `apps/web-console/lib/feed-window.test.ts`
+- `apps/web-console/lib/reply-end-actions.test.ts`
 - `e2e/bot-draft-and-chat-ux.spec.ts`
 - `packages/core/test/bot-functional-groups.test.js`
 - `packages/core/test/normal-request-budget.test.js`
