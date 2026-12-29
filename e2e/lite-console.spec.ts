@@ -6,6 +6,7 @@ const PNG_1X1 = Buffer.from(
 );
 
 const createdSessionIds: string[] = [];
+const createdBotIds: string[] = [];
 
 type CatalogProvider = {
   id: string;
@@ -22,6 +23,9 @@ test.afterEach(async ({ request }) => {
   });
   for (const id of createdSessionIds.splice(0)) {
     await request.delete(`/api/sessions/${id}`);
+  }
+  for (const id of createdBotIds.splice(0)) {
+    await request.patch(`/api/bots/${id}`, { data: { hidden: true } });
   }
 });
 
@@ -287,6 +291,51 @@ test('inline pending approval card renders tool details and submits approve deci
   await expect(card).toContainText('Run workspace diagnostic check');
   await card.getByRole('button', { name: '批准执行' }).click();
   await expect(card).toHaveCount(0);
+});
+
+test('lite preserves unsent drafts per bot and session across switches and sending [AC:composer-draft-per-session#AC-1] [AC:composer-draft-per-session#AC-2] [AC:composer-draft-per-session#AC-3] [AC:composer-draft-per-session#AC-6]', async ({ page, request }) => {
+  const botARes = await request.post('/api/bots', { data: { name: `LiteDraftA-${Date.now()}` } });
+  expect(botARes.ok()).toBeTruthy();
+  const botA = (await botARes.json()).bot as { id: string; name: string };
+  createdBotIds.push(botA.id);
+
+  const botBRes = await request.post('/api/bots', { data: { name: `LiteDraftB-${Date.now()}` } });
+  expect(botBRes.ok()).toBeTruthy();
+  const botB = (await botBRes.json()).bot as { id: string; name: string };
+  createdBotIds.push(botB.id);
+
+  await page.goto('/');
+  const botABtn = page.locator(`[data-bot-id="${botA.id}"] button`);
+  const botBBtn = page.locator(`[data-bot-id="${botB.id}"] button`);
+  await expect(botABtn).toBeVisible();
+  await expect(botBBtn).toBeVisible();
+
+  await botABtn.click();
+  const box = page.locator('textarea.lite-composer__textarea');
+  await expect(box).toBeVisible();
+  await box.fill('草稿-A-测试');
+  await page.getByTestId('lite-media-file').setInputFiles({ name: 'draft-a.png', mimeType: 'image/png', buffer: PNG_1X1 });
+  await expect(page.getByTestId('pending-media-strip').locator('.chat-image-thumb').getByAltText('draft-a.png', { exact: true })).toBeVisible();
+
+  await botBBtn.click();
+  await expect(box).toBeVisible();
+  await expect(box).toHaveValue('');
+  await expect(page.getByTestId('pending-media-strip')).toHaveCount(0);
+
+  const sentToB = `你好-B-${Date.now()}`;
+  await box.fill(sentToB);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(box).toHaveValue('');
+  await expect(page.locator('.lite-turn--assistant').last()).not.toBeEmpty({ timeout: 60_000 });
+
+  await botABtn.click();
+  await expect(box).toBeVisible();
+  await expect(box).toHaveValue('草稿-A-测试');
+  await expect(page.getByTestId('pending-media-strip').locator('.chat-image-thumb').getByAltText('draft-a.png', { exact: true })).toBeVisible();
+
+  await botBBtn.click();
+  await expect(box).toBeVisible();
+  await expect(box).toHaveValue('');
 });
 
 function litePickerValues(payload: { catalog?: { providers?: CatalogProvider[] } }): string[] {

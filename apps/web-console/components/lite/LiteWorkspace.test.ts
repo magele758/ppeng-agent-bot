@@ -845,3 +845,101 @@ test('Unmounting Lite while stopping A drops the queued draft instead of posting
 
   assert.equal(aStreams.length, 1);
 });
+
+test('Lite workspace retains unsent drafts per bot/session, migrates new-chat drafts on creation, and cleans up on delete/unmount [AC:composer-draft-per-session#AC-4] [AC:composer-draft-per-session#AC-6]', async (t) => {
+  const { render, unmount } = useController(t, backend({
+    onRequest(url, init) {
+      if (url.pathname === '/api/bots' && (init?.method ?? 'GET') === 'GET') {
+        return Response.json({ bots: [bot('alpha'), bot('beta')] });
+      }
+      if (url.pathname === '/api/bots/alpha/open' && init?.method === 'POST') {
+        return Response.json({ bot: bot('alpha'), session: session('bot-alpha') });
+      }
+      if (url.pathname === '/api/bots/beta/open' && init?.method === 'POST') {
+        return Response.json({ bot: bot('beta'), session: session('bot-beta') });
+      }
+      if (url.pathname === '/api/sessions/bot-alpha') return detail('bot-alpha', 'Alpha history');
+      if (url.pathname === '/api/sessions/bot-beta') return detail('bot-beta', 'Beta history');
+      if (url.pathname === '/api/sessions' && init?.method === 'POST') {
+        return Response.json({ session: session('fresh-1') });
+      }
+      if (url.pathname === '/api/sessions/fresh-1/stream' && init?.method === 'POST') {
+        return streamResponse('event: result\ndata: {"sessionId":"fresh-1"}\n\n');
+      }
+      if (url.pathname === '/api/sessions/fresh-1' && (init?.method ?? 'GET') === 'GET') {
+        return detail('fresh-1', 'Fresh answer');
+      }
+      if (url.pathname === '/api/sessions/a' && init?.method === 'DELETE') {
+        return Response.json({ ok: true });
+      }
+    },
+  }));
+  type DraftAwareController = LiteWorkspaceController & {
+    draftKey: string;
+    draftStore: {
+      read(key: string): { text: string; images: Array<{ id: string; dataUrl?: string }>; textFiles: unknown[] };
+      write(key: string, draft: { text: string; images: Array<{ id: string; name: string; mimeType: string; dataUrl: string; dataBase64: string; sizeBytes: number }>; textFiles: never[] }): void;
+    };
+  };
+
+  render();
+  await setImmediate();
+
+  // Save a draft in new chat, then open Bot Alpha: new-chat draft must NOT leak into Bot Alpha!
+  let view = render() as DraftAwareController;
+  assert.equal(view.draftKey, 'session:new');
+  view.draftStore.write(view.draftKey, { text: 'new-chat-draft', images: [], textFiles: [] });
+
+  await view.openBot('alpha');
+  view = render() as DraftAwareController;
+  assert.equal(view.draftKey, 'session:bot-alpha');
+  assert.equal(view.draftStore.read(view.draftKey).text, '');
+  assert.equal(view.draftStore.read('session:new').text, 'new-chat-draft');
+
+  // Type a draft in Bot Alpha, switch to Bot Beta, then return to Bot Alpha.
+  view.draftStore.write(view.draftKey, { text: '草稿-A-测试', images: [], textFiles: [] });
+  await view.openBot('beta');
+  view = render() as DraftAwareController;
+  assert.equal(view.draftKey, 'session:bot-beta');
+  assert.equal(view.draftStore.read(view.draftKey).text, '');
+
+  await view.openBot('alpha');
+  view = render() as DraftAwareController;
+  assert.equal(view.draftKey, 'session:bot-alpha');
+  assert.equal(view.draftStore.read(view.draftKey).text, '草稿-A-测试');
+
+  // New chat sends message 1 and user types follow-up before session adoption: draft migrates to created session.
+  view.startNewChat();
+  view = render() as DraftAwareController;
+  assert.equal(view.draftKey, 'session:new');
+  view.draftStore.write('session:new', { text: 'typing-while-creating', images: [], textFiles: [] });
+  await view.sendPrompt({ text: 'first prompt', images: [] });
+  view = render() as DraftAwareController;
+  assert.equal(view.draftKey, 'session:fresh-1');
+  assert.equal(view.draftStore.read('session:fresh-1').text, 'typing-while-creating');
+  assert.equal(view.draftStore.read('session:new').text, '');
+
+  // Deleting a session discards its draft and revokes its staged preview blob URL.
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => { revoked.push(String(url)); };
+  try {
+    view.draftStore.write('session:a', {
+      text: 'delete me',
+      images: [{ id: 'del-1', name: 'a.png', mimeType: 'image/png', dataUrl: 'blob:del-a', dataBase64: '', sizeBytes: 4 }],
+      textFiles: [],
+    });
+    view.draftStore.write('session:b', {
+      text: 'unmount me',
+      images: [{ id: 'unm-1', name: 'b.png', mimeType: 'image/png', dataUrl: 'blob:unm-b', dataBase64: '', sizeBytes: 4 }],
+      textFiles: [],
+    });
+    await view.deleteSession('a');
+    assert.equal(view.draftStore.read('session:a').text, '');
+    assert.deepEqual(revoked, ['blob:del-a']);
+    unmount();
+    assert.deepEqual(revoked, ['blob:del-a', 'blob:unm-b']);
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+});

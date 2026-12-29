@@ -51,13 +51,19 @@ import {
   applyRestoredDraft,
   dropLiteFiles,
   pastedMediaFiles,
-  releaseLiteDrafts,
   releaseLitePreview,
   showLiteDrag,
   stageComposerFiles,
   toPendingItems,
   type LiteDraftToken,
 } from './lite-media-draft';
+import {
+  readLiteDraft,
+  releaseUnstashedLiteDrafts,
+  shouldAdoptLiteDraft,
+  writeLiteDraft,
+  type LiteDraftStore,
+} from './lite-unsent-drafts';
 
 export interface LiteComposerProps {
   busy: boolean;
@@ -77,6 +83,9 @@ export interface LiteComposerProps {
   restoreDraft?: LiteDraftToken | null;
   /** Restores `restoreDraft` only when this matches `restoreDraft.targetKey`. */
   activeTargetKey?: string;
+  /** Conversation key for per-bot/per-session unsent draft persistence. */
+  draftKey?: string;
+  draftStore?: LiteDraftStore;
 }
 
 interface DraftIngestRefs {
@@ -91,7 +100,7 @@ interface DraftIngestRefs {
  * this component then clears the draft. While `busy`, the same submit is a steer.
  */
 export function LiteComposer(props: LiteComposerProps) {
-  const draft = useLiteDraft(props.onSubmit, props.restoreDraft, props.activeTargetKey);
+  const draft = useLiteDraft(props.onSubmit, props.restoreDraft, props.activeTargetKey, props.draftKey, props.draftStore);
   return (
     <section className="lite-composer-dock" data-busy={busyFlag(props.busy)}>
       <LiteVoiceHost
@@ -204,40 +213,75 @@ function useLiteDraft(
   onSubmit: (payload: LiteSubmitPayload) => void | Promise<void>,
   restoreDraft: LiteDraftToken | null | undefined,
   activeTargetKey = '',
+  draftKey = '',
+  draftStore?: LiteDraftStore,
 ): LiteDraft {
-  const [text, setText] = useState('');
-  const [images, setImages] = useState<LitePendingImage[]>([]);
-  const [textFiles, setTextFiles] = useState<LitePendingTextFile[]>([]);
+  const [initial] = useState(() => readLiteDraft(draftStore, draftKey));
+  const [text, setText] = useState(initial.text);
+  const [images, setImages] = useState<LitePendingImage[]>(initial.images);
+  const [textFiles, setTextFiles] = useState<LitePendingTextFile[]>(initial.textFiles);
   const [imageError, setImageError] = useState<MessageKey | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const composition = useCompositionGuard();
   const idRef = useRef(0);
-  const imagesRef = useRef<LitePendingImage[]>([]);
-  const textFilesRef = useRef<LitePendingTextFile[]>([]);
+  const textRef = useRef(initial.text);
+  const imagesRef = useRef<LitePendingImage[]>(initial.images);
+  const textFilesRef = useRef<LitePendingTextFile[]>(initial.textFiles);
   const versionRef = useRef(0);
   const seenRestore = useRef(0);
+  const draftKeyRef = useRef(draftKey);
+  const draftStoreRef = useRef(draftStore);
+  draftStoreRef.current = draftStore;
+  const syncDraft = () => writeLiteDraft(draftStoreRef.current, draftKeyRef.current, {
+    text: textRef.current,
+    images: imagesRef.current,
+    textFiles: textFilesRef.current,
+  });
+  const applyText = (next: string) => {
+    textRef.current = next;
+    setText(next);
+    syncDraft();
+  };
   const applyImages = (next: LitePendingImage[]) => {
     imagesRef.current = next;
     setImages(next);
+    syncDraft();
   };
   const applyTextFiles = (next: LitePendingTextFile[]) => {
     textFilesRef.current = next;
     setTextFiles(next);
+    syncDraft();
   };
+  useEffect(() => {
+    syncDraftOnKeyChange({
+      prevKey: draftKeyRef.current,
+      nextKey: draftKey,
+      store: draftStoreRef.current,
+      textRef,
+      imagesRef,
+      textFilesRef,
+      versionRef,
+      setText,
+      setImages,
+      setTextFiles,
+      setImageError,
+    });
+    draftKeyRef.current = draftKey;
+  }, [draftKey]);
   useEffect(() => () => {
     versionRef.current += 1;
-    releaseLiteDrafts(imagesRef.current);
+    releaseUnstashedLiteDrafts(imagesRef.current, draftStoreRef.current);
   }, []);
   useEffect(() => {
-    applyRestoredDraft(restoreDraft, activeTargetKey, seenRestore, setText, applyImages, versionRef);
+    applyRestoredDraft(restoreDraft, activeTargetKey, seenRestore, applyText, applyImages, versionRef);
   }, [restoreDraft, activeTargetKey]);
   const refs: DraftIngestRefs = { id: idRef, images: imagesRef, textFiles: textFilesRef, version: versionRef };
   const submit = () => submitComposerDraft({
-    text,
+    text: textRef.current,
     images: imagesRef.current,
     textFiles: textFilesRef.current,
     onSubmit,
-    setText,
+    setText: applyText,
     applyImages,
     applyTextFiles,
     setImageError,
@@ -259,7 +303,7 @@ function useLiteDraft(
   };
   return {
     text,
-    setText,
+    setText: applyText,
     images,
     textFiles,
     imageError,
@@ -275,6 +319,39 @@ function useLiteDraft(
     onCompositionStart: composition.onStart,
     onCompositionEnd: composition.onEnd,
   };
+}
+
+function syncDraftOnKeyChange(input: {
+  prevKey: string;
+  nextKey: string;
+  store: LiteDraftStore | undefined;
+  textRef: MutableRefObject<string>;
+  imagesRef: MutableRefObject<LitePendingImage[]>;
+  textFilesRef: MutableRefObject<LitePendingTextFile[]>;
+  versionRef: MutableRefObject<number>;
+  setText: (value: string) => void;
+  setImages: (value: LitePendingImage[]) => void;
+  setTextFiles: (value: LitePendingTextFile[]) => void;
+  setImageError: (value: MessageKey | null) => void;
+}): void {
+  if (input.prevKey === input.nextKey) return;
+  if (shouldAdoptLiteDraft(input.prevKey, input.nextKey)) {
+    writeLiteDraft(input.store, input.nextKey, {
+      text: input.textRef.current,
+      images: input.imagesRef.current,
+      textFiles: input.textFilesRef.current,
+    });
+    return;
+  }
+  const restored = readLiteDraft(input.store, input.nextKey);
+  input.versionRef.current += 1;
+  input.textRef.current = restored.text;
+  input.imagesRef.current = restored.images;
+  input.textFilesRef.current = restored.textFiles;
+  input.setText(restored.text);
+  input.setImages(restored.images);
+  input.setTextFiles(restored.textFiles);
+  input.setImageError(null);
 }
 
 function submitComposerDraft(input: {
