@@ -4663,6 +4663,12 @@ Slack Events 入站按线程唤醒例行任务
 
 - `packages/core/test/subagent-delegation-policy.test.js`
 
+### supervisor-pm2-cluster
+
+PM2 集群模式启动监督进程
+
+- `scripts/test/supervisor-pm2-entry.test.mjs`
+
 ### system-context-cards
 
 会话摘要与 Jev 提示卡片

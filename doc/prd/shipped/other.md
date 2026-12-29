@@ -1348,6 +1348,11 @@ Required outcomes:
 
 When a bot (or any agent) spawns a subagent/delegate task: the child must start without the parent's transcript (summary back only, which you likely already do — keep it), and the child must NOT be given tools that write memory, send outbound IM, create cron/routines, or ask the user to clarify. If the process restarts, an in-flight subagent must be marked unknown, not replayed as success (side effects may have happened). Add heartbeat/timeouts only if a hook already exists; do not build a new supervisor. Acceptance-first, user pre-authorized, tests first. Open a non-draft PR. Do not merge. Do not edit gateway, compression, or approval expiry.
 
+## supervisor-pm2-cluster
+PM2 集群模式启动监督进程
+
+别用额外的端口的了，就用我本地部署的localhost:23000的服务，来做核心功能自动化回归，配合skydive，来看看核心功能，来发现问题和解决问题
+
 ## system-context-cards
 会话摘要与 Jev 提示卡片
 

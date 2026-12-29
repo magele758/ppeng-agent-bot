@@ -5297,6 +5297,13 @@
       ]
     },
     {
+      "id": "supervisor-pm2-cluster",
+      "title": "PM2 集群模式启动监督进程",
+      "tests": [
+        "scripts/test/supervisor-pm2-entry.test.mjs"
+      ]
+    },
+    {
       "id": "system-context-cards",
       "title": "会话摘要与 Jev 提示卡片",
       "tests": [

@@ -1,0 +1,16 @@
+id: supervisor-pm2-cluster
+title: PM2 集群模式启动监督进程
+status: implemented
+notes: |
+  assumedApproval: standing-order-2026-10-22
+requirement: |
+  别用额外的端口的了，就用我本地部署的localhost:23000的服务，来做核心功能自动化回归，配合skydive，来看看核心功能，来发现问题和解决问题
+criteria:
+  - id: AC-1
+    given: 本机使用 PM2 集群模式或 fork 模式启动守护监督进程
+    when: PM2 容器脚本加载监督进程入口并传入对应的执行路径
+    then: 监督进程识别自身为 PM2 入口并正常拉起与轮询后台守护进程，不再静默空转导致前端 502
+  - id: AC-2
+    given: 进程环境变量继承了 PM2 执行路径
+    when: 普通脚本或测试文件导入监督进程模块
+    then: 仅加载导出函数而不启动守护进程或注册信号监听

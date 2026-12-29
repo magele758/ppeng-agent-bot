@@ -326,15 +326,23 @@ function isThisFile(path) {
   }
 }
 
+const PM2_CONTAINER_BASENAMES = new Set([
+  'ProcessContainer.js',
+  'ProcessContainerBun.js',
+  'ProcessContainerFork.js',
+  'ProcessContainerForkBun.js'
+]);
+
 /**
- * PM2 fork mode imports this file from ProcessContainerFork.js and leaves
- * argv[1] pointing there. pm_exec_path alone is not enough: every descendant of
- * the PM2 service inherits it, including test runs that import this module.
+ * PM2 fork and cluster modes import this file from ProcessContainer*.js and
+ * leave argv[1] pointing there. pm_exec_path alone is not enough: every
+ * descendant of the PM2 service inherits it, including test runs that import
+ * this module.
  */
 export function isSupervisorEntry(argv1 = process.argv[1], pmExecPath = process.env.pm_exec_path) {
   if (!argv1) return false;
   if (isThisFile(argv1)) return true;
-  return basename(argv1) === 'ProcessContainerFork.js' && isThisFile(pmExecPath);
+  return PM2_CONTAINER_BASENAMES.has(basename(argv1)) && isThisFile(pmExecPath);
 }
 
 if (isSupervisorEntry()) main();

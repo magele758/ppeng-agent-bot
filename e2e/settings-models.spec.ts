@@ -312,7 +312,7 @@ test.describe('Settings: search, saved states, gateway, theme', () => {
     await expect(card.getByText('已设置').first()).toBeVisible();
     await expect(card.getByRole('button', { name: '保存网关设置' })).toBeDisabled();
 
-    await card.getByLabel('飞书 Encrypt Key').fill('enc-secret-123');
+    await card.getByLabel('飞书加密密钥（Encrypt Key）').fill('enc-secret-123');
     await card.getByLabel('飞书发送者白名单').fill('ou_existing\nou_new');
     await expect(card.getByText('有未保存的修改')).toBeVisible();
     await card.getByRole('button', { name: '保存网关设置' }).click();
@@ -322,10 +322,10 @@ test.describe('Settings: search, saved states, gateway, theme', () => {
     expect(patches[0]).toEqual({
       feishu: { encryptKey: 'enc-secret-123', allowedSenders: ['ou_existing', 'ou_new'] }
     });
-    await expect(card.getByLabel('飞书 Encrypt Key')).toHaveValue('');
+    await expect(card.getByLabel('飞书加密密钥（Encrypt Key）')).toHaveValue('');
     await expect(page.locator('body')).not.toContainText('enc-secret-123');
 
-    await card.getByRole('button', { name: '清除飞书 Verification Token' }).click();
+    await card.getByRole('button', { name: '清除飞书校验令牌（Verification Token）' }).click();
     await card.getByRole('button', { name: '保存网关设置' }).click();
     await expect(card.getByRole('status').filter({ hasText: '已保存' })).toBeVisible();
     expect(patches[1]).toEqual({ feishu: { verificationToken: null } });
