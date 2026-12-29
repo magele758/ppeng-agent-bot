@@ -35,20 +35,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
+          fetch-tags: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      - name: Fetch comparison base if needed
+        env:
+          CI_PUSH_BEFORE: ${{ github.event.before }}
+          CI_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ci/ensure-diff-base.mjs
       - run: pnpm install --frozen-lockfile
       - name: Bounded quick verification
+        id: quick_verify
         run: node scripts/ci/quick-gate.mjs
         env:
           CI_PUSH_BEFORE: ${{ github.event.before }}
           CI_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       - name: Preserve quick result
-        if: always()
+        if: ${{ !cancelled() && (steps.quick_verify.outcome == 'success' || steps.quick_verify.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: quick-gate-evidence

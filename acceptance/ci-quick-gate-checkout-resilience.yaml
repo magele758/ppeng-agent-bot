@@ -1,0 +1,17 @@
+id: ci-quick-gate-checkout-resilience
+title: 快速门禁按需浅检出对比基线且取消时不误报缺产物
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  修复 GitHub Actions 快速门禁（Quick gate）在两分钟硬时限下因全量检出（fetch-depth: 0 且拉取全部标签）在网络抖动时超时取消，
+  以及作业在主校验尚未运行前被取消仍执行 Preserve quick result 导致误报缺少 test-results/quick-gate.json 的问题；
+  改为浅检出禁拉标签并配合 ensure-diff-base.mjs 按需补齐对比基线提交（支持瞬时拉取重试），且仅在主校验实际执行后上传结果。
+criteria:
+  - id: AC-1
+    given: 快速门禁工作流在两分钟硬时限内执行，且主分支或 PR 存在单提交、多提交或非合并基线
+    when: 检出代码并运行基线补齐脚本 ensure-diff-base.mjs
+    then: 快速门禁不再全量拉取整个仓库历史和标签（使用浅检出与禁拉标签），基线已存在时零网络开销直接返回，多提交或浅历史缺少目标基线时自动按提交 SHA 浅拉取目标基线并在遇到瞬时拉取失败时重试，从而保证 diff 与基线文件内容本地可读
+  - id: AC-2
+    given: 快速门禁在检出或安装依赖阶段被取消或尚未运行主校验脚本
+    when: 评估保留快速门禁结果的上传步骤条件
+    then: 仅当主校验步骤实际执行结束（通过或失败）且作业未被取消时才执行上传并要求报告文件存在，避免作业前置取消时误报缺少 quick-gate.json

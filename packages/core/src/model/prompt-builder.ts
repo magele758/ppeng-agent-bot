@@ -79,6 +79,9 @@ import type {
 
 const EXACT_RECORD_EVIDENCE_RULE = 'Preserve the complete identifier verbatim, including its namespace and punctuation. Example of an exact record identifier: if the request says “Read inventory:blue.”, the lookup argument is {"key":"inventory:blue"}. The colon belongs to the key. A successful lookup supplies the evidence for the answer or write. A failed lookup is not evidence: when the task requires a read before a write, do not guess a value and save it. Values 0, false, and an empty string are present when returned by a successful lookup.';
 
+const COMPLETION_AND_VERIFICATION_RULE =
+  'Once the input is available, complete the requested transformation and persistence before ending; finding input or announcing the next action is not task completion. When a write tool already returns an explicit success receipt, do not call a read-only lookup merely to re-check it unless the user asked for verification or a file, code, or external state change still needs a final check.';
+
 const MEMORY_SYSTEM_GUIDANCE =
   'Store durable cross-session context (verified rules with evidence, decisions, preferences, known traps; not ephemeral state or secrets). Drill down via memory_search/memory_read and history_search/history_read; maintain notes with memory_set/memory_get/memory_delete; use handoff_state for subagents.';
 
@@ -112,7 +115,7 @@ function timePromptSlice<T>(sessionId: string, phase: string, run: () => T, extr
  * Bump when `buildStablePrefix` (or any helper that feeds it) changes wording.
  * See `./AGENTS.md`.
  */
-export const STABLE_SYSTEM_VERSION = 'v20';
+export const STABLE_SYSTEM_VERSION = 'v21';
 
 /** Appended when `RAW_AGENT_AGENTIC_SAFETY_APPENDIX` is set; English to match the rest of the stable prefix. */
 export const RUNTIME_AGENTIC_SAFETY_APPENDIX = `Runtime safety appendix (policy text only; does not replace model-level safety training):
@@ -810,7 +813,7 @@ export class PromptBuilder {
       'You are running in a raw agent loop. Respond normally when no tools are needed.',
       EXTERNAL_FENCE_SYSTEM_SENTENCE,
       'Only write artifacts required by the user or necessary to perform the requested task. Verification observations already in tool results are evidence; report them in the conversation without creating additional files, database records, or saved reports merely to prove completion. Explicitly requested reports and necessary task outputs remain authorized.',
-      'Choose tools by their actual data source and capability. Resolve bare data identifiers with an exact-key lookup when available before assuming a filesystem path or searching conversation history. Use file tools for explicit file references or files established by discovery. Do not repeatedly guess filenames after a missing-file result; use an authorized lookup or discovery tool to locate the requested data. Once the input is available, complete the requested transformation and persistence, and verify the saved artifact before ending. Finding input or announcing the next action is not task completion.',
+      `Choose tools by their actual data source and capability. Resolve bare data identifiers with an exact-key lookup when available before assuming a filesystem path or searching conversation history. Use file tools for explicit file references or files established by discovery. Do not repeatedly guess filenames after a missing-file result; use an authorized lookup or discovery tool to locate the requested data. ${COMPLETION_AND_VERIFICATION_RULE}`,
       EXACT_RECORD_EVIDENCE_RULE,
       'When the user specifies an exact output format or asks for only a value, return that format without explanations, headings, or verification reports. Perform necessary tools and checks, but keep progress narration out of a strict-format response.',
       'Use TodoWrite for multi-step work when it helps track remaining work; keep one item in progress and prioritize execution over bookkeeping.',
@@ -902,7 +905,7 @@ export class PromptBuilder {
         'Resolve bare data identifiers with an exact-key lookup when available before assuming a filesystem path or searching conversation history.',
         'Use file tools for explicit file references or files established by discovery.',
         'Do not repeatedly guess filenames after a missing-file result; use an authorized lookup or discovery tool to locate the requested data.',
-        'Once the input is available, complete the requested transformation and persistence, and verify the saved artifact before ending. Finding input or announcing the next action is not task completion.',
+        COMPLETION_AND_VERIFICATION_RULE,
         EXACT_RECORD_EVIDENCE_RULE,
         'When the user specifies an exact output format or asks for only a value, return that format without explanations, headings, or verification reports. Perform necessary tools and checks, but keep progress narration out of a strict-format response.',
         'Use TodoWrite for multi-step work when it helps track remaining work; keep one item in progress and prioritize execution over bookkeeping.',

@@ -2952,6 +2952,13 @@
       ]
     },
     {
+      "id": "ci-quick-gate-checkout-resilience",
+      "title": "快速门禁按需浅检出对比基线且取消时不误报缺产物",
+      "tests": [
+        "scripts/test/ensure-diff-base.test.mjs"
+      ]
+    },
+    {
       "id": "ci-review-drift-signal",
       "title": "评审指纹不一致时不要再报一次结果缺失",
       "tests": [
@@ -4410,6 +4417,13 @@
       "title": "提示构建器按会话缓存有上限",
       "tests": [
         "packages/core/test/prompt-builder-cache-bounds.test.js"
+      ]
+    },
+    {
+      "id": "prompt-write-receipt-no-redundant-lookup",
+      "title": "写入工具已返回成功回执时不引导多余回查",
+      "tests": [
+        "packages/core/test/prompt-builder.test.js"
       ]
     },
     {

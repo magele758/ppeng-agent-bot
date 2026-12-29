@@ -72,6 +72,13 @@ SDK 清单、单元测试入口与临时环境密封
 修复 SDK 清单漏计、统一 test:unit 入口与超时、加固临时 daemon HOME 密封与 Formal 分片事件。
 集中修复全部 formal-watched 测试/CI 基础设施缺口（F6/F7 + P0-1/P0-4/P0-9/P1-9）。
 
+## ci-quick-gate-checkout-resilience
+快速门禁按需浅检出对比基线且取消时不误报缺产物
+
+修复 GitHub Actions 快速门禁（Quick gate）在两分钟硬时限下因全量检出（fetch-depth: 0 且拉取全部标签）在网络抖动时超时取消，
+以及作业在主校验尚未运行前被取消仍执行 Preserve quick result 导致误报缺少 test-results/quick-gate.json 的问题；
+改为浅检出禁拉标签并配合 ensure-diff-base.mjs 按需补齐对比基线提交（支持瞬时拉取重试），且仅在主校验实际执行后上传结果。
+
 ## ci-review-drift-signal
 评审指纹不一致时不要再报一次结果缺失
 

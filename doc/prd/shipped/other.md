@@ -974,6 +974,13 @@ PRD 目录生成并发幂等且不制造误报脏文件
 
 修复 PromptBuilder 4 个按会话缓存 Map 无上限内存泄漏：长驻 RawAgentRuntime 下 sessionSkillCache、stablePrefixCache、assembledBySession、routingBySession 永不淘汰，每删除一个会话永久滞留约 182 KB 堆内存。缓存容量必须有上限，最近使用的会话保持命中，最久未使用的会话被驱逐，并且可以显式释放单个会话的全部缓存项。提示文本、stable prefix 哈希与既有缓存命中语义保持不变。
 
+## prompt-write-receipt-no-redundant-lookup
+写入工具已返回成功回执时不引导多余回查
+
+收紧系统提示中关于持久化后验证的措辞：保留「找到输入或预告下一步不算任务完成」以及对文件、代码或外部状态变更的终态核对要求，
+但明确写入工具已返回明确成功回执时，不再引导模型仅为了形式验证再多调一次只读查询工具，避免浪费轮次并消除能力评测中的多余工具调用预算误伤；
+同步递增 STABLE_SYSTEM_VERSION 以便 trace 区分提示版本。
+
 ## question-context
 按问题选取群聊与共享背景
 
