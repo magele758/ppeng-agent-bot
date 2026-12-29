@@ -21,10 +21,17 @@ import { useLiteTranscript } from './use-lite-transcript';
 import {
   acceptFailedDraft,
   activeLiteTarget,
-  releaseDraftToken,
+  liteTargetKey,
   withDraftTarget,
   type LiteDraftToken,
 } from './lite-media-draft';
+import {
+  createLiteDraftStore,
+  liteDraftKey,
+  migrateNewChatDraft,
+  releaseUnstashedDraftToken,
+  type LiteDraftStore,
+} from './lite-unsent-drafts';
 import { liteRetrySubmit } from './lite-transcript';
 import { useLiteTurn } from './use-lite-turn';
 
@@ -39,7 +46,15 @@ type WorkspaceController = LiteWorkspaceController & {
   refreshActiveTranscript: () => void;
   draftToken: LiteDraftToken | null;
   activeTargetKey: string;
+  draftKey: string;
+  draftStore: LiteDraftStore;
 };
+
+function useLiteDraftStore(): LiteDraftStore {
+  const [store] = useState(createLiteDraftStore);
+  useEffect(() => () => store.releaseAll(), [store]);
+  return store;
+}
 
 function refreshSelectedSession(selection: { sessionRef: { current: string | null }; refreshSession: (id: string) => Promise<void> }): void {
   const id = selection.sessionRef.current;
@@ -50,11 +65,20 @@ export function useLiteWorkspace(): WorkspaceController {
   const { t, locale, setLocale } = useI18n();
   const [notice, setNotice] = useState<{ key: MessageKey; detail?: string } | null>(null);
   const [draftToken, setDraftToken] = useState<LiteDraftToken | null>(null);
+  const draftStore = useLiteDraftStore();
   const surfaceBotRef = useRef<string | null>(null);
   const onError = useCallback((key: MessageKey, detail?: string) => setNotice({ key, detail }), []);
   const chrome = useLiteChrome();
   const selection = useLiteSelection(onError);
   const sessionRef = selection.sessionRef;
+  const onCreatedSession = (session: SessionSummary) => {
+    migrateNewChatDraft(draftStore, sessionRef.current, session.id);
+    selection.adoptSession(session);
+  };
+  const adoptVoiceSession = (sessionId: string) => {
+    migrateNewChatDraft(draftStore, sessionRef.current, sessionId);
+    selection.adoptSessionById(sessionId);
+  };
   const onDraftFailed = useCallback((payload: LiteSubmitPayload) => {
     const activeKey = activeLiteTarget(surfaceBotRef.current, sessionRef.current);
     setDraftToken((prev) => acceptFailedDraft(prev, payload, activeKey));
@@ -69,7 +93,7 @@ export function useLiteWorkspace(): WorkspaceController {
     modelRef: model.draft,
     beforePost: model.waitForSave,
     untitledSessionTitle: t('lite.untitledSession'),
-    onCreatedSession: selection.adoptSession,
+    onCreatedSession,
     onSettled: selection.settleSession,
     onActivity: selection.refreshOverview,
     onError,
@@ -81,9 +105,10 @@ export function useLiteWorkspace(): WorkspaceController {
   const pendingApprovals = filterSessionPendingApprovals(overview.approvals, selectedSessionId);
 
   const activeTargetKey = activeLiteTarget(surfaceBotRef.current, selectedSessionId);
+  const draftKey = liteDraftKey(selectedSessionId, surfaceBotRef.current, overview.bots);
   const navigate = (sessionId: string | null, openingBot = false) => {
     if (!openingBot) surfaceBotRef.current = null;
-    releaseDraftToken(draftToken);
+    releaseUnstashedDraftToken(draftToken, draftStore);
     setDraftToken(null);
     turn.detach(sessionId);
     setNotice(null);
@@ -108,7 +133,11 @@ export function useLiteWorkspace(): WorkspaceController {
     await selection.openBot(botId, epoch);
     clearBotIfIdle(selection.sessionRef.current, surfaceBotRef);
   };
-  const deleteSession = (sessionId: string) => selection.deleteSession(sessionId, () => navigate(null));
+  const deleteSession = (sessionId: string) => selection.deleteSession(
+    sessionId,
+    () => navigate(null),
+    () => draftStore.clear(liteTargetKey('session', sessionId), true),
+  );
   const decideApproval = async (approvalId: string, decision: 'approve' | 'reject') => {
     if (!pendingApprovals.some(({ id }) => id === approvalId)) return;
     if (selection.sessionRef.current !== selectedSessionId) return;
@@ -148,10 +177,12 @@ export function useLiteWorkspace(): WorkspaceController {
     dismissBanner: () => setNotice(null),
     startNewChat: () => { navigate(null); },
     selectSession,
-    adoptVoiceSession: selection.adoptSessionById,
+    adoptVoiceSession,
     refreshActiveTranscript,
     draftToken,
     activeTargetKey,
+    draftKey,
+    draftStore,
     openBot,
     deleteSession,
     loadOlderMessages: () => transcript.loadOlder().catch(() => onError('lite.errorLoadFailed')),
@@ -250,9 +281,10 @@ function useLiteSelection(onError: ShowError) {
       onError('lite.errorOpenBotFailed');
     }
   };
-  const deleteSession = async (sessionId: string, clearSelection: () => void) => {
+  const deleteSession = async (sessionId: string, clearSelection: () => void, onDeleted?: () => void) => {
     try {
       await deleteLiteSession(sessionId);
+      onDeleted?.();
       if (sessionRef.current === sessionId) clearSelection();
       overview.removeSession(sessionId);
     } catch {

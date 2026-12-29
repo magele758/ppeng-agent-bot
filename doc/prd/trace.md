@@ -2680,9 +2680,11 @@ Bot 设置优先展示基本信息与已有定时任务
 
 聊天输入框草稿按会话隔离
 
+- `apps/web-console/components/lite/LiteWorkspace.test.ts`
 - `apps/web-console/lib/bot-opening-draft.test.ts`
 - `apps/web-console/lib/composer-draft.test.ts`
 - `e2e/bot-draft-and-chat-ux.spec.ts`
+- `e2e/lite-console.spec.ts`
 
 ### composer-drop-retirement-soak-isolation
 

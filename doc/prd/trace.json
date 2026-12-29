@@ -3045,9 +3045,11 @@
       "id": "composer-draft-per-session",
       "title": "聊天输入框草稿按会话隔离",
       "tests": [
+        "apps/web-console/components/lite/LiteWorkspace.test.ts",
         "apps/web-console/lib/bot-opening-draft.test.ts",
         "apps/web-console/lib/composer-draft.test.ts",
-        "e2e/bot-draft-and-chat-ux.spec.ts"
+        "e2e/bot-draft-and-chat-ux.spec.ts",
+        "e2e/lite-console.spec.ts"
       ]
     },
     {

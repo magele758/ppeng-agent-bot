@@ -383,6 +383,8 @@ function WorkspaceComposer({ workspace }: { workspace: Workspace }) {
       onTranscriptPersisted={workspace.refreshActiveTranscript}
       restoreDraft={workspace.draftToken}
       activeTargetKey={workspace.activeTargetKey}
+      draftKey={workspace.draftKey}
+      draftStore={workspace.draftStore}
     />
   );
 }
