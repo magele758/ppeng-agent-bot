@@ -36,20 +36,47 @@ function assistantPart(slot: FeedSlot, messages: ChatMessage[], brief: boolean) 
   if (text.trim()) return { index, text };
 }
 
+/** Cap inline reply-run wrapping so long consecutive assistant/tool runs stay virtualized. */
+export const MAX_FOLDED_REPLY_RUN_SLOTS = 24;
+
+function buildReplyRun(prose: { index: number; text: string }[], messages: ChatMessage[]): ReplyRun {
+  const first = prose[0]!.index;
+  const end = prose[prose.length - 1]!.index;
+  const last = messages[end]!;
+  return {
+    first,
+    end,
+    last,
+    messageIds: prose.map(part => replyMessageId(messages[part.index])),
+    text: prose.map(part => part.text).join('\n\n')
+  };
+}
+
+function pushReplyRun(
+  out: FeedSlot[],
+  run: FeedSlot[],
+  prose: { index: number; text: string }[],
+  messages: ChatMessage[]
+): void {
+  if (prose.length < 2) {
+    out.push(...run);
+    return;
+  }
+  const replyRun = buildReplyRun(prose, messages);
+  if (run.length <= MAX_FOLDED_REPLY_RUN_SLOTS) {
+    out.push({ key: run[0]!.key, kind: 'reply-run', folded: run, replyRun });
+    return;
+  }
+  for (const slot of run) out.push({ ...slot, replyRun });
+}
+
 /** Keep each segment, but attach one action row to the last prose of a whole answer. */
 export function groupReplySlots(slots: FeedSlot[], messages: ChatMessage[], brief: boolean): FeedSlot[] {
   const out: FeedSlot[] = [];
   let run: FeedSlot[] = [];
   let prose: { index: number; text: string }[] = [];
   const flush = () => {
-    if (prose.length < 2) out.push(...run);
-    else {
-      const first = prose[0]!.index;
-      const end = prose[prose.length - 1]!.index;
-      const last = messages[end]!;
-      out.push({ key: run[0]!.key, kind: 'reply-run', folded: run,
-        replyRun: { first, end, last, messageIds: prose.map(part => replyMessageId(messages[part.index])), text: prose.map(part => part.text).join('\n\n') } });
-    }
+    pushReplyRun(out, run, prose, messages);
     run = [];
     prose = [];
   };

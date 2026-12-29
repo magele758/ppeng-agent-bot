@@ -231,3 +231,7 @@
     margin-block-end: 0;
   }
 }
+
+.lab-shell .chat-feed__row:has(> .chat-turn--assistant:has(.chat-bubble > .chat-bubble__md:last-child):not(:has(.chat-turn__actions > *))):has(+ .chat-feed__row > .chat-turn--continued .chat-bubble > .chat-bubble__md:first-child) > .chat-turn--assistant {
+  margin-block-end: 0;
+}
