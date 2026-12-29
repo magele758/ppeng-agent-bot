@@ -482,7 +482,7 @@ test('steeringMode strict appends explicit check-memory nudge while light and au
 });
 
 test('prompt-builder includes upgraded memory guidance in both variants and bumps STABLE_SYSTEM_VERSION [AC:memory-components-upgrade#AC-5]', () => {
-  assert.equal(STABLE_SYSTEM_VERSION, 'v20');
+  assert.equal(STABLE_SYSTEM_VERSION, 'v21');
 
   const makeStore = (variant: 'anthropic5' | 'legacy') => {
     const kv = new Map<string, unknown>();

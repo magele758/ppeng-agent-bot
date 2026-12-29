@@ -761,4 +761,21 @@ describe('PromptBuilder domain tool and skill isolation', () => {
       else process.env.RAW_AGENT_AGENTS_SKILLS = saved;
     }
   });
+
+  it('both prompt variants avoid redundant post-write lookup when write tool returns explicit receipt and bump STABLE_SYSTEM_VERSION [AC:prompt-write-receipt-no-redundant-lookup#AC-1] [AC:prompt-write-receipt-no-redundant-lookup#AC-2]', async () => {
+    const { STABLE_SYSTEM_VERSION } = await import('../dist/model/prompt-builder.js');
+    assert.equal(STABLE_SYSTEM_VERSION, 'v21');
+    for (const variant of ['anthropic5', 'legacy']) {
+      const pb = new PromptBuilder({
+        store: makeVariantStore(variant),
+        repoRoot: '/nonexistent-repo-root-xyz',
+      });
+      const prefix = pb.buildStablePrefix(makeCtx());
+      assert.equal(prefix.includes('verify the saved artifact before ending'), false, `${variant} should drop blanket verify-before-ending wording`);
+      assert.match(prefix, /explicit success receipt/i, `${variant} should exempt explicit write-tool receipts from redundant lookup`);
+      assert.match(prefix, /do not call a read-only lookup/i, `${variant} should tell model not to run redundant read-only lookup`);
+      assert.match(prefix, /finding input or announcing the next action is not task completion/i, `${variant} should preserve anti-premature-completion rule`);
+      assert.match(prefix, /file, code, or external state change/i, `${variant} should preserve final check for file/code/external state changes`);
+    }
+  });
 });

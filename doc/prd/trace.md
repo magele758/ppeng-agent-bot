@@ -2598,6 +2598,12 @@ SDK 清单、单元测试入口与临时环境密封
 
 - `scripts/test/ci-partition-env-sealing.test.mjs`
 
+### ci-quick-gate-checkout-resilience
+
+快速门禁按需浅检出对比基线且取消时不误报缺产物
+
+- `scripts/test/ensure-diff-base.test.mjs`
+
 ### ci-review-drift-signal
 
 评审指纹不一致时不要再报一次结果缺失
@@ -3882,6 +3888,12 @@ PRD 目录生成并发幂等且不制造误报脏文件
 提示构建器按会话缓存有上限
 
 - `packages/core/test/prompt-builder-cache-bounds.test.js`
+
+### prompt-write-receipt-no-redundant-lookup
+
+写入工具已返回成功回执时不引导多余回查
+
+- `packages/core/test/prompt-builder.test.js`
 
 ### question-context
 

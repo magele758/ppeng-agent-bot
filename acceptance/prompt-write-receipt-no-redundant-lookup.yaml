@@ -1,0 +1,17 @@
+id: prompt-write-receipt-no-redundant-lookup
+title: 写入工具已返回成功回执时不引导多余回查
+status: implemented
+notes: 'assumedApproval: standing-order-2026-10-22'
+requirement: |
+  收紧系统提示中关于持久化后验证的措辞：保留「找到输入或预告下一步不算任务完成」以及对文件、代码或外部状态变更的终态核对要求，
+  但明确写入工具已返回明确成功回执时，不再引导模型仅为了形式验证再多调一次只读查询工具，避免浪费轮次并消除能力评测中的多余工具调用预算误伤；
+  同步递增 STABLE_SYSTEM_VERSION 以便 trace 区分提示版本。
+criteria:
+  - id: AC-1
+    given: 使用 anthropic5 或 legacy 提示变体构建稳定系统前缀
+    when: 装配系统提示中的工具完成与验证规则
+    then: 两种变体均不再笼统要求对任何持久化操作在结束前都额外验证，而是明确说明写入工具已返回明确成功回执时不得仅为了形式验证再调用只读查询；同时保留不得仅找到输入或预告动作就提前结束以及对文件、代码或外部状态变更进行终态核对的要求
+  - id: AC-2
+    given: 稳定系统前缀文案发生了实质变更
+    when: 读取 STABLE_SYSTEM_VERSION 指纹常量
+    then: STABLE_SYSTEM_VERSION 已从 v20 递增至 v21，便于 trace 归因不同版本的系统提示
