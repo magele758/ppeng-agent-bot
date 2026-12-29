@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { withoutRunLogs } from './session-detail-view.js';
 
 export function json(response: ServerResponse<IncomingMessage>, status: number, body: unknown): void {
   response.statusCode = status;
@@ -54,10 +53,18 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function stripSessionRunLogs(session: Record<string, unknown>): Record<string, unknown> {
+  const metadata = session.metadata;
+  if (!isObjectRecord(metadata)) return session;
+  if (!('eventLog' in metadata) && !('stepCheckpoints' in metadata)) return session;
+  const { eventLog: _e, stepCheckpoints: _s, ...slim } = metadata;
+  return { ...session, metadata: slim };
+}
+
 function slimSsePayload(event: string, data: unknown): unknown {
   if (!isSessionSseEvent(event) || !isObjectRecord(data)) return data;
   if (!isObjectRecord(data.session)) return data;
-  const slim = withoutRunLogs(data.session as { metadata?: Record<string, unknown> });
+  const slim = stripSessionRunLogs(data.session);
   return slim === data.session ? data : { ...data, session: slim };
 }
 
