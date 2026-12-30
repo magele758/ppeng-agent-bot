@@ -31,6 +31,7 @@ import {
   type WebSocketFactory
 } from '../realtime-voice-bridge.js';
 import type { RouteContext, RouteSpec } from '../routing.js';
+import type { GracefulShutdownController } from '../graceful-shutdown.js';
 import { RealtimeVoiceWsServer, type RealtimeVoiceWsConnection } from '../realtime-voice-ws.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
 
@@ -60,6 +61,8 @@ export interface RealtimeVoiceRoutesOptions {
   enableWsServer?: boolean;
   /** Injected servers own their onConnection callback; otherwise route wiring is installed. */
   wsServer?: RealtimeVoiceWsServer;
+  /** Optional daemon shutdown coordinator for graceful WS/bridge draining instead of abrupt SIGTERM teardown. */
+  shutdownController?: GracefulShutdownController;
 }
 
 const activeBridgeRefs = new Set<WeakRef<RealtimeVoiceBridgeManager>>();
