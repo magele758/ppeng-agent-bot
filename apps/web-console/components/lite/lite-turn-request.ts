@@ -5,7 +5,7 @@ import type { LitePendingImage, LiteSsePayload } from '@/lib/lite/types';
 import type { ModelRef } from '@/lib/model-providers';
 import type { StreamUploadResult } from '@/lib/attachment-upload';
 import type { SessionSummary } from '@/lib/types';
-import { feedSseBuffer } from '@/lib/sse';
+import { fetchPlayStreamResume, playDrainResumeRequest, readPlayStreamWithDrain } from '@/lib/play-stream-draining';
 import { uploadFailureMessage } from '../../lib/lite/upload-result.ts';
 
 export class LiteImageUploadError extends Error {
@@ -114,40 +114,32 @@ export async function openLiteTurnStream(
   return response;
 }
 
+export interface LiteTurnStreamOptions {
+  sessionId?: string | null;
+  signal?: AbortSignal;
+}
+
 export async function readLiteTurnStream(
   response: Response,
   onEvent: (event: string, payload: LiteSsePayload) => void,
+  options: LiteTurnStreamOptions = {},
 ): Promise<boolean> {
   // A canonical Bot's synchronous chat commands return JSON on the same endpoint.
   if (response.headers.get('content-type')?.startsWith('application/json')) {
     await response.json();
     return true;
   }
-  const reader = response.body?.getReader();
-  if (!reader) return false;
-  return consumeLiteEvents(reader, onEvent);
-}
-
-async function consumeLiteEvents(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  onEvent: (event: string, payload: LiteSsePayload) => void,
-): Promise<boolean> {
-  const decoder = new TextDecoder();
-  let buffer = '';
   let sawTerminal = false;
   const handleEvent = (event: string, value: unknown) => {
     const payload = readLiteEventPayload(value);
     sawTerminal = sawTerminal || isTerminalSseEvent(event, payload);
     onEvent(event, payload);
   };
-  try {
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      buffer = feedSseBuffer(buffer, chunk.value, decoder, handleEvent);
-    }
-    return sawTerminal;
-  } finally {
-    reader.releaseLock();
-  }
+  await readPlayStreamWithDrain(response, handleEvent, {
+    signal: options.signal,
+    resume: () => fetchPlayStreamResume(playDrainResumeRequest(options.sessionId), options.signal),
+  });
+  return sawTerminal;
 }
 
 function readLiteEventPayload(value: unknown): LiteSsePayload {
