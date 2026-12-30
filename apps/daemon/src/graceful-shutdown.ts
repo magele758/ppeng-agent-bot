@@ -1,6 +1,6 @@
 import { channel } from 'node:diagnostics_channel';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { sseSend } from './http-utils.js';
+import { registerSseServerTracker, sseSend } from './http-utils.js';
 
 export interface GracefulShutdownConfig {
   /** Pre-drain delay after flipping readiness to 503 before closing listener (ms). Default 0. */
@@ -287,6 +287,7 @@ export class GracefulShutdownController {
 
 export function attachShutdownController(server: Server, controller: GracefulShutdownController): void {
   shutdownControllers.set(server, controller);
+  registerSseServerTracker(server, (response) => controller.trackSse(response));
 }
 
 export function getShutdownControllerForResponse(

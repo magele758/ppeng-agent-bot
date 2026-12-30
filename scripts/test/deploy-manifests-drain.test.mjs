@@ -72,9 +72,10 @@ test('Helm selects Recreate for default RWO persistence and wires daemon drain a
   assertTerminationBudget(production.daemon.terminationGracePeriodSeconds, production.daemon.preStopSleepSeconds,
     production.daemon.env?.RAW_AGENT_SHUTDOWN_GRACE_MS ?? defaultGraceMs);
   assert.match(template, /terminationGracePeriodSeconds:\s*{{[^}]*\.Values\.daemon\.terminationGracePeriodSeconds\b[^}]*}}/);
-  const preStop = /{{-?\s*if gt \(int \(\.Values\.daemon\.preStopSleepSeconds[^)]*\)\) 0\s*-?}}([\s\S]*?){{-?\s*end\s*-?}}/.exec(template);
-  assert.ok(preStop, 'expected a hook triggered by a positive configured sleep');
-  assert.match(preStop[1], /lifecycle:\s*preStop:\s*exec:\s*command:\s*\["\/bin\/sh",\s*"-c",\s*"sleep {{[^}]*\.Values\.daemon\.preStopSleepSeconds\b[^}]*}}"\]/);
+  assert.match(template, /{{-?\s*if hasKey \.Values\.daemon "preStopSleepSeconds"\s*-?}}[\s\S]*?\$preStopSleep = int \.Values\.daemon\.preStopSleepSeconds\s*-?}}/);
+  const preStop = /{{-?\s*if gt \$preStopSleep 0\s*-?}}([\s\S]*?){{-?\s*end\s*-?}}/.exec(template);
+  assert.ok(preStop, 'expected a hook triggered by a positive configured sleep while allowing 0 to disable');
+  assert.match(preStop[1], /lifecycle:\s*preStop:\s*exec:\s*command:\s*\["\/bin\/sh",\s*"-c",\s*"sleep {{\s*\$preStopSleep\s*}}"\]/);
   assert.match(template, /{{-?\s*range \$k, \$v := \.Values\.daemon\.env\s*-?}}\s*- name:\s*{{\s*\$k\s*}}\s*value:\s*{{\s*\$v\s*\|\s*quote\s*}}/);
 
   assert.match(template, /readinessProbe:\s*httpGet:\s*path:\s*\/api\/readiness\s*port:\s*http\b/);

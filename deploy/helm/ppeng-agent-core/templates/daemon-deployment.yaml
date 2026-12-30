@@ -55,11 +55,15 @@ spec:
             - secretRef:
                 name: {{ include "ppeng-agent-core.fullname" . }}-secret
                 optional: true
-          {{- if gt (int (.Values.daemon.preStopSleepSeconds | default 5)) 0 }}
+          {{- $preStopSleep := 5 }}
+          {{- if hasKey .Values.daemon "preStopSleepSeconds" }}
+          {{- $preStopSleep = int .Values.daemon.preStopSleepSeconds }}
+          {{- end }}
+          {{- if gt $preStopSleep 0 }}
           lifecycle:
             preStop:
               exec:
-                command: ["/bin/sh", "-c", "sleep {{ .Values.daemon.preStopSleepSeconds | default 5 }}"]
+                command: ["/bin/sh", "-c", "sleep {{ $preStopSleep }}"]
           {{- end }}
           {{- $live := .Values.daemon.livenessProbe | default dict }}
           {{- $ready := .Values.daemon.readinessProbe | default dict }}
