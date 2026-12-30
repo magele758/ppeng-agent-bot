@@ -2,7 +2,7 @@
   "generatedFrom": "acceptance/*.yaml + skills/**/SKILL.md",
   "counts": {
     "implemented": 561,
-    "approved": 2,
+    "approved": 3,
     "draft": 13,
     "retired": 12
   },
@@ -3951,6 +3951,14 @@
       "requirement": "你从我这个项目实际的运行日志来分析，看看我的使用方式和目前bot的模式，再review下你给的优化建议，看看是否能更好的满足的我bot模式的需求",
       "verificationStage": "software",
       "file": "acceptance/bot-watch-work-continuity.yaml"
+    },
+    {
+      "id": "daemon-blue-green-phase2a",
+      "title": "单机蓝绿双端口热切流、双实例单活护栏、stopChild 宽限对齐与前端 draining 重连（Phase 2A）",
+      "status": "approved",
+      "requirement": "Phase 2A 在不引入外部基础设施的前提下，通过 supervisor 内置轻量本地代理实现单机蓝绿双端口零中断热切流，\n消除双实例短暂共存期的 SQLite 与后台调度冲突，修复 stopChild() 2 秒硬杀缺陷，并让前端 SSE 消费端在收到\ndraining 事件时静默平滑重连。",
+      "verificationStage": "software",
+      "file": "acceptance/daemon-blue-green-phase2a.yaml"
     },
     {
       "id": "bot-communication-contract",
