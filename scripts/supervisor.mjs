@@ -650,6 +650,12 @@ function startDrainingSlot(oldSlot) {
 
   const p = (async () => {
     try {
+      // Allow any loopback TCP SYN dispatched to oldSlot right before the
+      // atomic target swap to finish connect/accept before SIGTERM closes its
+      // listening socket. oldSlot is already tracked in drainingSlots so a
+      // supervisor shutdown during this settle window still stops it cleanly.
+      await sleep(30);
+      if (!supervisorRunning) return;
       const res = await stopChild(oldSlot.child, { graceMs: config.shutdownGraceMs });
       console.log(
         `[supervisor] old slot ${oldSlot.label} (pid=${oldSlot.child.pid}) exited (code=${res.code ?? res.signal}, forced=${res.forced})`

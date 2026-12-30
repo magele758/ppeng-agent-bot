@@ -163,8 +163,25 @@ export async function allocateLoopbackPort(excludePorts = new Set()) {
   throw new Error(`Unable to allocate an unexcluded loopback port after ${MAX_PORT_ALLOCATION_ATTEMPTS} attempts`);
 }
 
+const PRE_CONNECT_RETRY_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE']);
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
 function isValidTarget(target) {
   return Boolean(target && Number.isInteger(target.port) && target.port > 0 && target.port <= 65535);
+}
+
+function targetsEqual(a, b) {
+  if (!isValidTarget(a) || !isValidTarget(b)) return false;
+  return (a.host || '127.0.0.1') === (b.host || '127.0.0.1') && a.port === b.port;
+}
+
+function hasRequestBodyHeaders(req) {
+  const cl = req.headers?.['content-length'];
+  if (cl !== undefined) {
+    const num = Number(cl);
+    if (!Number.isFinite(num) || num > 0) return true;
+  }
+  return Boolean(req.headers?.['transfer-encoding']);
 }
 
 function parseConnectionTokens(connectionHeader) {
@@ -295,8 +312,8 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
   let forceDeadline = Infinity;
 
   function handleRequest(req, res) {
-    const target = getTarget?.();
-    if (!isValidTarget(target)) {
+    const initialTarget = getTarget?.();
+    if (!isValidTarget(initialTarget)) {
       req.resume();
       res.writeHead(503, {
         'content-type': 'application/json; charset=utf-8',
@@ -308,27 +325,22 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
     }
 
     req.socket?.setNoDelay?.(true);
+    req.pause();
     activeProxyOps += 1;
 
     let done = false;
     let clientClosedEarly = false;
     let upstreamRes = null;
+    let currentUpstreamReq = null;
+    let retriedCutover = false;
 
     const headers = buildForwardedRequestHeaders(req);
-    const upstreamReq = http.request({
-      host: target.host || '127.0.0.1',
-      port: target.port,
-      method: req.method,
-      path: req.url,
-      headers,
-      agent: false
-    });
 
     const markDone = () => {
       if (done) return;
       done = true;
       activeOpCleanups.delete(markDone);
-      activeUpstreamReqs.delete(upstreamReq);
+      if (currentUpstreamReq) activeUpstreamReqs.delete(currentUpstreamReq);
       activeProxyOps = Math.max(0, activeProxyOps - 1);
       if (closePromise && !closed) {
         queueMicrotask(() => server.closeIdleConnections?.());
@@ -341,105 +353,169 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
 
     const abortUpstreamForClientDisconnect = () => {
       clientClosedEarly = true;
-      req.unpipe(upstreamReq);
-      if (!upstreamReq.destroyed) upstreamReq.destroy();
+      if (currentUpstreamReq) {
+        req.unpipe(currentUpstreamReq);
+        if (!currentUpstreamReq.destroyed) currentUpstreamReq.destroy();
+      }
       if (upstreamRes && !upstreamRes.destroyed) upstreamRes.destroy();
       markDone();
     };
 
-    activeUpstreamReqs.add(upstreamReq);
-    upstreamReq.setNoDelay(true);
-    upstreamReq.on('socket', (sock) => {
-      sock.setNoDelay(true);
-      activeUpstreamSockets.add(sock);
-      sock.once('close', () => {
-        activeUpstreamSockets.delete(sock);
+    const dispatchToTarget = (target) => {
+      let upstreamConnected = false;
+      let pipedToUpstream = false;
+
+      const upstreamReq = http.request({
+        host: target.host || '127.0.0.1',
+        port: target.port,
+        method: req.method,
+        path: req.url,
+        headers,
+        agent: false
       });
-    });
-    upstreamReq.once('close', () => {
-      activeUpstreamReqs.delete(upstreamReq);
-    });
+      currentUpstreamReq = upstreamReq;
+      activeUpstreamReqs.add(upstreamReq);
+      upstreamReq.setNoDelay(true);
 
-    upstreamReq.on('response', (uRes) => {
-      upstreamRes = uRes;
-      if (isClientGone()) {
-        uRes.destroy();
-        markDone();
-        return;
-      }
-
-      const responseHeaders = buildForwardedResponseHeaders(uRes.headers);
-      if (!req.complete) {
-        responseHeaders.connection = 'close';
-      }
-      const statusCode = uRes.statusCode ?? 200;
-      if (typeof uRes.statusMessage === 'string' && uRes.statusMessage.length > 0) {
-        res.writeHead(statusCode, uRes.statusMessage, responseHeaders);
-      } else {
-        res.writeHead(statusCode, responseHeaders);
-      }
-      res.flushHeaders();
-
-      uRes.on('error', (err) => {
-        if (!clientClosedEarly && !forceClosed) {
-          onProxyError?.(err, { phase: 'response', target, url: req.url });
+      const startForwardingBody = () => {
+        if (pipedToUpstream || done || clientClosedEarly || forceClosed || currentUpstreamReq !== upstreamReq) {
+          return;
         }
-        if (!res.destroyed && !res.writableEnded) {
-          res.destroy();
+        upstreamConnected = true;
+        pipedToUpstream = true;
+        if (req.readableEnded) {
+          upstreamReq.end();
+        } else {
+          req.pipe(upstreamReq);
         }
-        markDone();
-      });
+      };
 
-      uRes.on('aborted', () => {
-        if (!clientClosedEarly && !res.destroyed && !res.writableEnded) {
-          res.destroy();
+      upstreamReq.on('socket', (sock) => {
+        sock.setNoDelay(true);
+        activeUpstreamSockets.add(sock);
+        sock.once('close', () => {
+          activeUpstreamSockets.delete(sock);
+        });
+        if (!sock.connecting) {
+          startForwardingBody();
+        } else {
+          sock.once('connect', startForwardingBody);
         }
-        markDone();
       });
 
-      uRes.on('end', () => {
-        // pipe() ends res; res 'finish'/'close' finalizes markDone().
+      upstreamReq.once('close', () => {
+        activeUpstreamReqs.delete(upstreamReq);
       });
 
-      uRes.on('close', () => {
-        if (!uRes.complete && !res.destroyed && !res.writableEnded) {
-          res.destroy();
+      upstreamReq.on('response', (uRes) => {
+        if (currentUpstreamReq !== upstreamReq) {
+          uRes.destroy();
+          return;
+        }
+        upstreamRes = uRes;
+        if (isClientGone()) {
+          uRes.destroy();
           markDone();
+          return;
         }
+
+        const responseHeaders = buildForwardedResponseHeaders(uRes.headers);
+        if (!req.complete) {
+          responseHeaders.connection = 'close';
+        }
+        const statusCode = uRes.statusCode ?? 200;
+        if (typeof uRes.statusMessage === 'string' && uRes.statusMessage.length > 0) {
+          res.writeHead(statusCode, uRes.statusMessage, responseHeaders);
+        } else {
+          res.writeHead(statusCode, responseHeaders);
+        }
+        res.flushHeaders();
+
+        uRes.on('error', (err) => {
+          if (!clientClosedEarly && !forceClosed) {
+            onProxyError?.(err, { phase: 'response', target, url: req.url });
+          }
+          if (!res.destroyed && !res.writableEnded) {
+            res.destroy();
+          }
+          markDone();
+        });
+
+        uRes.on('aborted', () => {
+          if (!clientClosedEarly && !res.destroyed && !res.writableEnded) {
+            res.destroy();
+          }
+          markDone();
+        });
+
+        uRes.on('end', () => {
+          // pipe() ends res; res 'finish'/'close' finalizes markDone().
+        });
+
+        uRes.on('close', () => {
+          if (!uRes.complete && !res.destroyed && !res.writableEnded) {
+            res.destroy();
+            markDone();
+          }
+        });
+
+        uRes.pipe(res);
       });
 
-      uRes.pipe(res);
-    });
-
-    upstreamReq.on('error', (err) => {
-      req.unpipe(upstreamReq);
-      if (clientClosedEarly || forceClosed) {
-        markDone();
-        return;
-      }
-      // If upstream already sent a response (e.g. early 401/413 while request body
-      // was still streaming), let uRes finish delivering the response instead of
-      // aborting it with a spurious proxy error.
-      if (upstreamRes !== null) {
-        return;
-      }
-
-      onProxyError?.(err, { phase: 'request', target, url: req.url });
-      if (!res.headersSent && !res.destroyed) {
-        const errorHeaders = {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store'
-        };
-        if (!req.complete) {
-          errorHeaders.connection = 'close';
+      upstreamReq.on('error', (err) => {
+        if (currentUpstreamReq !== upstreamReq) return;
+        req.unpipe(upstreamReq);
+        activeUpstreamReqs.delete(upstreamReq);
+        if (clientClosedEarly || forceClosed) {
+          markDone();
+          return;
         }
-        res.writeHead(502, errorHeaders);
-        res.end(JSON.stringify({ error: 'bad_gateway' }));
-      } else if (!res.writableEnded && !res.destroyed) {
-        res.destroy();
-      }
-      markDone();
-    });
+        // If upstream already sent a response (e.g. early 401/413 while request body
+        // was still streaming), let uRes finish delivering the response instead of
+        // aborting it with a spurious proxy error.
+        if (upstreamRes !== null) {
+          return;
+        }
+
+        const errCode = err?.code;
+        const canRetryBodylessIdempotent =
+          upstreamConnected &&
+          IDEMPOTENT_METHODS.has(String(req.method || 'GET').toUpperCase()) &&
+          !hasRequestBodyHeaders(req) &&
+          !res.headersSent;
+        const retryable =
+          !retriedCutover &&
+          PRE_CONNECT_RETRY_CODES.has(errCode) &&
+          (!upstreamConnected || canRetryBodylessIdempotent);
+
+        if (retryable) {
+          const nextTarget = getTarget?.();
+          if (isValidTarget(nextTarget) && !targetsEqual(target, nextTarget)) {
+            retriedCutover = true;
+            currentUpstreamReq = null;
+            if (!upstreamReq.destroyed) upstreamReq.destroy();
+            dispatchToTarget(nextTarget);
+            return;
+          }
+        }
+
+        onProxyError?.(err, { phase: 'request', target, url: req.url });
+        if (!res.headersSent && !res.destroyed) {
+          const errorHeaders = {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store'
+          };
+          if (!req.complete) {
+            errorHeaders.connection = 'close';
+          }
+          res.writeHead(502, errorHeaders);
+          res.end(JSON.stringify({ error: 'bad_gateway' }));
+        } else if (!res.writableEnded && !res.destroyed) {
+          res.destroy();
+        }
+        markDone();
+      });
+    };
 
     const onClientAbort = () => {
       if (!res.writableEnded) {
@@ -469,12 +545,12 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
     res.on('finish', markDone);
     res.on('close', onResClose);
 
-    req.pipe(upstreamReq);
+    dispatchToTarget(initialTarget);
   }
 
   function handleUpgrade(req, clientSocket, head) {
-    const target = getTarget?.();
-    if (!isValidTarget(target)) {
+    const initialTarget = getTarget?.();
+    if (!isValidTarget(initialTarget)) {
       writeUpgradeErrorAndDestroy(
         clientSocket,
         'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n'
@@ -488,8 +564,9 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
 
     activeProxyOps += 1;
     let done = false;
-    let upstreamConnected = false;
     let clientClosedEarly = false;
+    let retriedCutover = false;
+    let currentUpstreamSocket = null;
 
     const markDone = () => {
       if (done) return;
@@ -502,52 +579,86 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
     };
     activeOpCleanups.add(markDone);
 
-    const upstreamSocket = net.connect({
-      host: target.host || '127.0.0.1',
-      port: target.port
-    });
-    upstreamSocket.setNoDelay(true);
-    upstreamSocket.setTimeout(0);
-    activeUpstreamSockets.add(upstreamSocket);
-
     const destroyBoth = () => {
-      if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+      if (currentUpstreamSocket && !currentUpstreamSocket.destroyed) currentUpstreamSocket.destroy();
       if (!clientSocket.destroyed) clientSocket.destroy();
     };
 
-    upstreamSocket.on('connect', () => {
-      upstreamConnected = true;
-      if (clientSocket.destroyed || clientClosedEarly || forceClosed) {
-        upstreamSocket.destroy();
+    const connectUpgradeTarget = (target) => {
+      let upstreamConnected = false;
+      const upstreamSocket = net.connect({
+        host: target.host || '127.0.0.1',
+        port: target.port
+      });
+      currentUpstreamSocket = upstreamSocket;
+      upstreamSocket.setNoDelay(true);
+      upstreamSocket.setTimeout(0);
+      activeUpstreamSockets.add(upstreamSocket);
+
+      upstreamSocket.on('connect', () => {
+        if (currentUpstreamSocket !== upstreamSocket) {
+          upstreamSocket.destroy();
+          return;
+        }
+        upstreamConnected = true;
+        if (clientSocket.destroyed || clientClosedEarly || forceClosed) {
+          upstreamSocket.destroy();
+          markDone();
+          return;
+        }
+
+        upstreamSocket.write(buildUpgradeRequestHead(req));
+        if (head && head.length > 0) {
+          upstreamSocket.write(head);
+        }
+
+        upstreamSocket.pipe(clientSocket);
+        clientSocket.pipe(upstreamSocket);
+        clientSocket.resume();
+      });
+
+      upstreamSocket.on('error', (err) => {
+        if (currentUpstreamSocket !== upstreamSocket) return;
+        if (
+          !upstreamConnected &&
+          !retriedCutover &&
+          !clientClosedEarly &&
+          !forceClosed &&
+          PRE_CONNECT_RETRY_CODES.has(err?.code)
+        ) {
+          const nextTarget = getTarget?.();
+          if (isValidTarget(nextTarget) && !targetsEqual(target, nextTarget)) {
+            retriedCutover = true;
+            currentUpstreamSocket = null;
+            if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+            connectUpgradeTarget(nextTarget);
+            return;
+          }
+        }
+        if (!clientClosedEarly && !forceClosed) {
+          onProxyError?.(err, { phase: 'upgrade', target, url: req.url });
+        }
+        if (!upstreamConnected && !clientSocket.destroyed && !clientClosedEarly && !forceClosed) {
+          writeUpgradeErrorAndDestroy(
+            clientSocket,
+            'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
+          );
+          if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        } else {
+          destroyBoth();
+        }
         markDone();
-        return;
-      }
+      });
 
-      upstreamSocket.write(buildUpgradeRequestHead(req));
-      if (head && head.length > 0) {
-        upstreamSocket.write(head);
-      }
-
-      upstreamSocket.pipe(clientSocket);
-      clientSocket.pipe(upstreamSocket);
-      clientSocket.resume();
-    });
-
-    upstreamSocket.on('error', (err) => {
-      if (!clientClosedEarly && !forceClosed) {
-        onProxyError?.(err, { phase: 'upgrade', target, url: req.url });
-      }
-      if (!upstreamConnected && !clientSocket.destroyed && !clientClosedEarly && !forceClosed) {
-        writeUpgradeErrorAndDestroy(
-          clientSocket,
-          'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
-        );
-        if (!upstreamSocket.destroyed) upstreamSocket.destroy();
-      } else {
-        destroyBoth();
-      }
-      markDone();
-    });
+      upstreamSocket.on('close', () => {
+        activeUpstreamSockets.delete(upstreamSocket);
+        if (currentUpstreamSocket !== upstreamSocket) return;
+        if (!clientSocket.destroyed) {
+          clientSocket.end();
+        }
+        markDone();
+      });
+    };
 
     clientSocket.on('error', () => {
       clientClosedEarly = true;
@@ -555,21 +666,15 @@ export function createBlueGreenProxy({ host = '127.0.0.1', port = 0, getTarget, 
       markDone();
     });
 
-    upstreamSocket.on('close', () => {
-      activeUpstreamSockets.delete(upstreamSocket);
-      if (!clientSocket.destroyed) {
-        clientSocket.end();
+    clientSocket.on('close', () => {
+      clientClosedEarly = true;
+      if (currentUpstreamSocket && !currentUpstreamSocket.destroyed) {
+        currentUpstreamSocket.destroy();
       }
       markDone();
     });
 
-    clientSocket.on('close', () => {
-      clientClosedEarly = true;
-      if (!upstreamSocket.destroyed) {
-        upstreamSocket.destroy();
-      }
-      markDone();
-    });
+    connectUpgradeTarget(initialTarget);
   }
 
   const server = http.createServer(handleRequest);

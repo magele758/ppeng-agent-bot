@@ -1600,4 +1600,121 @@ describe('supervisor blue-green proxy and lifecycle unit tests', { concurrency: 
     const active3 = JSON.parse((await sendHttpRequest({ port: publicPort, path: '/api/whoami' })).body);
     assert.equal(active3.gen, 3, 'gen 3 must remain alive after replying ok:false to IPC background activation');
   });
+
+  test('pre-connect ECONNREFUSED across a target switch retries transparently for GET, POST, and Upgrade [AC:daemon-blue-green-phase2a#AC-1]', async (t) => {
+    const deadPort = await allocateLoopbackPort();
+    const slotB = await listenHttpServer(
+      t,
+      (req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              slot: 'B',
+              method: req.method,
+              url: req.url,
+              body: Buffer.concat(chunks).toString('utf8'),
+            }),
+          );
+        });
+      },
+      (req, socket, head) => {
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\nX-Slot: B\r\n\r\n',
+        );
+        if (head && head.length > 0) socket.write(head);
+        socket.on('data', (chunk) => socket.write(chunk));
+      },
+    );
+
+    // Simulate a request arriving right before activeSlot swaps: the first
+    // getTarget() returns the closed deadPort (slot A), and the immediate retry
+    // getTarget() sees the newly active slot B.
+    let targetCalls = 0;
+    let simulateCutover = true;
+    const proxyErrors = [];
+    const proxy = createBlueGreenProxy({
+      host: '127.0.0.1',
+      port: 0,
+      getTarget: () => {
+        targetCalls += 1;
+        if (!simulateCutover) return { host: '127.0.0.1', port: deadPort };
+        return targetCalls % 2 === 1
+          ? { host: '127.0.0.1', port: deadPort }
+          : { host: '127.0.0.1', port: slotB.port };
+      },
+      onProxyError: (err, ctx) => proxyErrors.push({ code: err?.code, ctx }),
+    });
+    await proxy.listen();
+    t.after(() => proxy.close(200));
+    const proxyPort = proxy.address().port;
+
+    // 1) GET transparently retries on slot B
+    const getRes = await sendHttpRequest({ port: proxyPort, path: '/api/readiness' });
+    assert.equal(getRes.statusCode, 200);
+    assert.deepEqual(JSON.parse(getRes.body), {
+      slot: 'B',
+      method: 'GET',
+      url: '/api/readiness',
+      body: '',
+    });
+
+    // 2) POST with multi-chunk JSON body preserves every byte and retries transparently on slot B
+    const payload = JSON.stringify({ prompt: 'cutover-safe-post', seq: 42 });
+    const postRes = await sendHttpRequest({
+      port: proxyPort,
+      method: 'POST',
+      path: '/api/chat',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(payload)),
+      },
+      chunks: [payload.slice(0, 12), payload.slice(12)],
+    });
+    assert.equal(postRes.statusCode, 200);
+    assert.deepEqual(JSON.parse(postRes.body), {
+      slot: 'B',
+      method: 'POST',
+      url: '/api/chat',
+      body: payload,
+    });
+
+    // 3) HTTP Upgrade transparently retries on slot B
+    const upgradeEcho = await new Promise((resolve, reject) => {
+      const sock = net.connect({ host: '127.0.0.1', port: proxyPort });
+      let buf = '';
+      let sentPing = false;
+      sock.once('error', reject);
+      sock.once('connect', () => {
+        sock.write(
+          `GET /ws/voice HTTP/1.1\r\nHost: 127.0.0.1:${proxyPort}\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n`,
+        );
+      });
+      sock.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        if (!sentPing && buf.includes('\r\n\r\n')) {
+          sentPing = true;
+          assert.match(buf, /101 Switching Protocols/);
+          assert.match(buf, /X-Slot: B/);
+          sock.write('ping-after-cutover');
+          return;
+        }
+        if (buf.includes('ping-after-cutover')) {
+          sock.destroy();
+          resolve(buf);
+        }
+      });
+    });
+    assert.match(upgradeEcho, /ping-after-cutover/);
+    assert.equal(proxyErrors.length, 0, 'successful cutover retries must not report proxy errors');
+
+    // 4) When target did NOT change, dead upstream still returns 502 bad_gateway
+    simulateCutover = false;
+    const deadRes = await sendHttpRequest({ port: proxyPort, path: '/api/readiness' });
+    assert.equal(deadRes.statusCode, 502);
+    assert.deepEqual(JSON.parse(deadRes.body), { error: 'bad_gateway' });
+    assert.equal(proxyErrors.length, 1);
+  });
 });
