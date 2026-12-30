@@ -39,6 +39,7 @@ export interface MiscOptions {
   pkgName: string;
   pkgVersion: string;
   isShuttingDown?: () => boolean;
+  isBackgroundTasksActive?: () => boolean;
 }
 
 function sendDrainingReadiness(response: ServerResponse<IncomingMessage>): void {
@@ -116,7 +117,12 @@ export function miscRoutes(runtime: RawAgentRuntime, opts: MiscOptions): RouteSp
 
         const ready = Object.values(checks).every(Boolean);
         if (ready) {
-          json(response, 200, { ready: true, checks, schemaVersion });
+          json(response, 200, {
+            ready: true,
+            checks,
+            schemaVersion,
+            backgroundTasksActive: opts.isBackgroundTasksActive?.()
+          });
         } else {
           json(response, 400, { ready: false, reason: reasons.join('; '), checks });
         }
