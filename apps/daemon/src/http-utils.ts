@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { getShutdownControllerForResponse } from './graceful-shutdown.js';
 
 export function json(response: ServerResponse<IncomingMessage>, status: number, body: unknown): void {
   response.statusCode = status;
@@ -43,6 +44,7 @@ export function sseInit(response: ServerResponse<IncomingMessage>): void {
   response.setHeader('connection', 'keep-alive');
   response.setHeader('X-Accel-Buffering', 'no');
   response.flushHeaders?.();
+  getShutdownControllerForResponse(response)?.trackSse(response);
 }
 
 function isSessionSseEvent(event: string): boolean {

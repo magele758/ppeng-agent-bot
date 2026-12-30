@@ -1,4 +1,6 @@
+import { channel } from 'node:diagnostics_channel';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { sseSend } from './http-utils.js';
 
 export interface GracefulShutdownConfig {
   /** Pre-drain delay after flipping readiness to 503 before closing listener (ms). Default 0. */
@@ -38,15 +40,66 @@ export interface DrainOptions {
 export const DEFAULT_SHUTDOWN_PRE_DRAIN_MS = 0;
 export const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
 
-export function shutdownConfigFromEnv(_env: NodeJS.ProcessEnv = process.env): GracefulShutdownConfig {
+function parseDelayMs(raw: string | undefined, fallback: number): number {
+  if (!raw?.trim()) return fallback;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+export function shutdownConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GracefulShutdownConfig {
   return {
-    preDrainMs: DEFAULT_SHUTDOWN_PRE_DRAIN_MS,
-    drainGraceMs: DEFAULT_SHUTDOWN_GRACE_MS
+    preDrainMs: parseDelayMs(env.RAW_AGENT_SHUTDOWN_PRE_DRAIN_MS, DEFAULT_SHUTDOWN_PRE_DRAIN_MS),
+    drainGraceMs: parseDelayMs(env.RAW_AGENT_SHUTDOWN_GRACE_MS, DEFAULT_SHUTDOWN_GRACE_MS)
   };
+}
+
+type DrainInfo = Parameters<DrainableResource['beginDrain']>[0];
+interface ResourceRegistration {
+  unregister: () => void;
+  unsubscribe?: () => void;
+}
+
+const shutdownControllers = new WeakMap<Server, GracefulShutdownController>();
+const httpResponseFinish = channel('http.server.response.finish');
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function scheduleTimeout(callback: () => void, delayMs: number): () => void {
+  let remainingMs = delayMs;
+  let timer: NodeJS.Timeout;
+  function schedule(): void {
+    // Node rounds larger timer delays down to 1 ms.
+    const chunkMs = Math.min(remainingMs, MAX_TIMER_DELAY_MS);
+    timer = setTimeout(() => {
+      remainingMs -= chunkMs;
+      if (remainingMs > 0) schedule();
+      else callback();
+    }, chunkMs);
+  }
+  schedule();
+  return () => clearTimeout(timer);
+}
+
+function reapIdleHttpConnections(server: Server): () => void {
+  const onResponseFinish = (message: unknown): void => {
+    if ((message as { server?: Server } | null)?.server !== server) return;
+    // Keep-alive sockets can become idle after close() has swept the server.
+    // Node publishes this event before finishing its response bookkeeping.
+    queueMicrotask(() => server.closeIdleConnections?.());
+  };
+  httpResponseFinish.subscribe(onResponseFinish);
+  return () => { httpResponseFinish.unsubscribe(onResponseFinish); };
 }
 
 export class GracefulShutdownController {
   readonly config: GracefulShutdownConfig;
+  private phase: ShutdownSnapshot['phase'] = 'running';
+  private readonly activeSse = new Set<ServerResponse>();
+  private readonly resources = new Set<DrainableResource>();
+  private readonly resourceRegistrations = new Map<DrainableResource, ResourceRegistration>();
+  private activeDrainPromise?: Promise<DrainSummary>;
+  private activeServer?: Server;
+  private drainInfo?: DrainInfo;
+  private onDrainProgress?: () => void;
 
   constructor(config: Partial<GracefulShutdownConfig> = {}) {
     this.config = {
@@ -56,46 +109,187 @@ export class GracefulShutdownController {
   }
 
   isShuttingDown(): boolean {
-    return false;
+    return this.phase !== 'running';
   }
 
   snapshot(): ShutdownSnapshot {
     return {
-      shuttingDown: false,
-      draining: false,
-      phase: 'running',
-      activeSseCount: 0,
-      activeResourceCount: 0
+      shuttingDown: this.isShuttingDown(),
+      draining: this.phase === 'draining',
+      phase: this.phase,
+      activeSseCount: this.activeSseCount(),
+      activeResourceCount: this.activeResourceCount()
     };
   }
 
   activeSseCount(): number {
-    return 0;
+    return this.activeSse.size;
   }
 
   activeResourceCount(): number {
-    return 0;
+    let count = 0;
+    for (const resource of this.resources) count += resource.activeCount();
+    return count;
   }
 
-  trackSse(_response: ServerResponse<IncomingMessage>): void {
-    /* implemented by shard-1-drain-core */
+  trackSse(response: ServerResponse<IncomingMessage>): void {
+    if (response.destroyed || response.writableEnded || this.activeSse.has(response)) return;
+    this.activeSse.add(response);
+    const onDone = (): void => {
+      response.off('close', onDone);
+      response.off('finish', onDone);
+      response.off('error', onDone);
+      if (this.activeSse.delete(response)) this.sseFinished();
+    };
+    response.once('close', onDone);
+    response.once('finish', onDone);
+    response.once('error', onDone);
+    if (this.drainInfo) sseSend(response, 'draining', this.drainInfo);
   }
 
-  registerResource(_resource: DrainableResource): () => void {
-    return () => undefined;
+  private sseFinished(): void {
+    if (this.phase === 'draining') this.activeServer?.closeIdleConnections?.();
+    this.onDrainProgress?.();
   }
 
-  async drain(_server: Server, _options: DrainOptions = {}): Promise<DrainSummary> {
-    return { forced: false, elapsedMs: 0, remainingSse: 0, remainingResources: 0 };
+  registerResource(resource: DrainableResource): () => void {
+    const existing = this.resourceRegistrations.get(resource);
+    if (existing) return existing.unregister;
+    const registration: ResourceRegistration = {
+      unregister: () => {
+        if (this.resourceRegistrations.get(resource) !== registration) return;
+        this.resources.delete(resource);
+        this.resourceRegistrations.delete(resource);
+        registration.unsubscribe?.();
+        this.onDrainProgress?.();
+      }
+    };
+    this.resources.add(resource);
+    this.resourceRegistrations.set(resource, registration);
+    if (this.drainInfo) this.beginResourceDrain(resource, this.drainInfo);
+    return registration.unregister;
+  }
+
+  drain(server: Server, options: DrainOptions = {}): Promise<DrainSummary> {
+    if (this.activeDrainPromise) return this.activeDrainPromise;
+    const startedAt = Date.now();
+    this.phase = 'pre_drain';
+    this.activeServer = server;
+    // Publish the promise before running the hook, which can re-enter drain().
+    let start!: () => void;
+    this.activeDrainPromise = new Promise<DrainSummary>((resolve, reject) => {
+      start = () => { this.runDrain(server, options, startedAt).then(resolve, reject); };
+    });
+    start();
+    return this.activeDrainPromise;
+  }
+
+  private async runDrain(server: Server, options: DrainOptions, startedAt: number): Promise<DrainSummary> {
+    try {
+      options.onBeforeClose?.();
+      if (this.config.preDrainMs > 0) {
+        await new Promise<void>((resolve) => { scheduleTimeout(resolve, this.config.preDrainMs); });
+      }
+      this.beginDrain(options.reason ?? 'server_shutdown');
+      const forced = await this.waitForDrain(server);
+      if (forced) this.forceCloseHttp(server);
+      await this.forceCloseResources();
+      return {
+        forced,
+        elapsedMs: Date.now() - startedAt,
+        remainingSse: this.activeSseCount(),
+        remainingResources: this.activeResourceCount()
+      };
+    } finally {
+      this.finishDrain();
+    }
+  }
+
+  private beginDrain(reason: string): void {
+    this.phase = 'draining';
+    const info = { reason, graceMs: this.config.drainGraceMs };
+    this.drainInfo = info;
+    for (const response of this.activeSse) sseSend(response, 'draining', info);
+    for (const resource of this.resources) this.beginResourceDrain(resource, info);
+  }
+
+  private beginResourceDrain(resource: DrainableResource, info: DrainInfo): void {
+    const registration = this.resourceRegistrations.get(resource);
+    if (!registration || registration.unsubscribe) return;
+    resource.beginDrain(info);
+    if (this.resourceRegistrations.get(resource) !== registration) return;
+    registration.unsubscribe = resource.onCountChange(() => this.onDrainProgress?.());
+  }
+
+  private waitForDrain(server: Server): Promise<boolean> {
+    let cleanup = (): void => {};
+    const wait = new Promise<boolean>((resolve, reject) => {
+      let serverClosed = false;
+      this.onDrainProgress = () => {
+        if (serverClosed && this.activeSse.size === 0 && this.activeResourceCount() === 0) resolve(false);
+      };
+      const cancelDeadline = scheduleTimeout(() => resolve(true), this.config.drainGraceMs);
+      const stopReaping = reapIdleHttpConnections(server);
+      cleanup = () => {
+        this.onDrainProgress = undefined;
+        cancelDeadline();
+        stopReaping();
+      };
+      server.close((error?: NodeJS.ErrnoException) => {
+        if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') {
+          reject(error);
+          return;
+        }
+        serverClosed = true;
+        this.onDrainProgress?.();
+      });
+      server.closeIdleConnections?.();
+    });
+    return wait.finally(cleanup);
+  }
+
+  private forceCloseHttp(server: Server): void {
+    for (const response of this.activeSse) {
+      response.end();
+      response.destroy();
+      this.activeSse.delete(response);
+    }
+    server.closeAllConnections?.();
+  }
+
+  private async forceCloseResources(): Promise<void> {
+    const results = await Promise.allSettled(Array.from(this.resources, async (resource) => resource.forceClose()));
+    const failures = results.filter((result) => result.status === 'rejected');
+    if (failures.length) {
+      throw new AggregateError(failures.map((failure) => failure.reason), 'Failed to close drainable resources');
+    }
+  }
+
+  private finishDrain(): void {
+    this.phase = 'closed';
+    this.activeServer = undefined;
+    this.drainInfo = undefined;
+    const failures: unknown[] = [];
+    for (const registration of this.resourceRegistrations.values()) {
+      const unsubscribe = registration.unsubscribe;
+      registration.unsubscribe = undefined;
+      try {
+        unsubscribe?.();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Failed to unsubscribe drainable resources');
   }
 }
 
-export function attachShutdownController(_server: Server, _controller: GracefulShutdownController): void {
-  /* implemented by shard-1-drain-core */
+export function attachShutdownController(server: Server, controller: GracefulShutdownController): void {
+  shutdownControllers.set(server, controller);
 }
 
 export function getShutdownControllerForResponse(
-  _response: ServerResponse<IncomingMessage>
+  response: ServerResponse<IncomingMessage>
 ): GracefulShutdownController | undefined {
-  return undefined;
+  const server = (response.socket as { server?: Server } | null)?.server;
+  return server ? shutdownControllers.get(server) : undefined;
 }
