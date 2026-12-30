@@ -151,9 +151,26 @@ web:
 
 | 端点 | 用途 |
 |------|------|
-| `/api/health` | liveness，轻量存活 |
-| `/api/ready` | readiness，依赖可用性 |
+| `/api/health` | liveness，轻量存活；优雅退出（drain）期间仍返回 `200` |
+| `/api/readiness` | readiness，依赖可用性 |
 | `/api/version` | 镜像版本、git sha、build time |
+
+`GET /api/readiness` 的返回：
+
+- `200 { ready: true, checks: {...} }`：健康。
+- `400`：stateDir 不可写或 SQLite 不可用。
+- `503 { ready: false, draining: true, shuttingDown: true }`：优雅退出一开始立即返回，Service 随即摘流；此时 `/api/health` 依旧 `200`，避免 liveness 误杀正在 drain 的 Pod。
+
+### 优雅退出（K8s / Helm）
+
+| 变量 | 说明 | 默认 |
+|------|------|------|
+| `RAW_AGENT_SHUTDOWN_GRACE_MS` | SIGTERM 后等待在途 SSE/WS/请求 drain 的最长时间 | `5000`；K8s / Helm 清单为 `25000` |
+| `RAW_AGENT_SHUTDOWN_PRE_DRAIN_MS` | readiness 变 503 后、开始关闭连接前的额外等待 | `0` |
+
+- Pod 配置 `terminationGracePeriodSeconds: 45` 与 `lifecycle.preStop: ["/bin/sh","-c","sleep 5"]`（Alpine 基础镜像），预算 = 5s preStop + 25s drain + 余量；调大 `RAW_AGENT_SHUTDOWN_GRACE_MS` 时必须同步调大 `terminationGracePeriodSeconds`。
+- `agent-state` 是 `ReadWriteOnce` PVC 且 SQLite 单写者：保持 `replicas: 1` + `strategy: Recreate`，不要在 RWO PVC 上 RollingUpdate（Multi-Attach 死锁 / 并发写 SQLite）。Helm `daemon.strategy` 留空时自动选择：RWO PVC 启用持久化 → `Recreate`，否则 `RollingUpdate`（`maxUnavailable: 0`、`maxSurge: 1`）。
+- Session 仍存于 SQLite（`persistence.enabled: false` 时是每 Pod 的 emptyDir），多副本云部署需会话亲和（sticky routing），待 Phase 2 迁移到 PG。
 
 ## 上线回归卡点
 
