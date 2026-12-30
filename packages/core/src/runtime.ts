@@ -12,7 +12,7 @@ import { ExternalAgentConnections } from './external-agents/connections.js';
 import { invalidateSteerToolDecision, steerRunningTools } from './runtime/steer-tools.js';
 import { createGoalSelfHealTool, specialtyStatus, cancelSpecialty } from './bots/goals/specialty-services.js';
 import { createProductAdminTools } from './tools/product-admin-tools.js';
-import { BotRoomService } from './rooms/index.js';
+import { BotRoomService, type BotRoomHost } from './rooms/index.js';
 import { recoverBotWork, tickBotWork, createBotManagementTools, expireOverdueBotWork, isBotWorkSessionBlocked, type BotWorkHost } from './bots/bot-work.js';
 import { applyConcurrentBotForks, clearActiveWorkPiece } from './bots/concurrent-fork.js';
 import { cleanupForkCopiedFiles, forkOpeningMessage, inheritForkRetrievalMetadata } from './bots/fork-inheritance.js';
@@ -253,6 +253,8 @@ import type { CronJobRecord } from './cron/cron-store.js';
 export interface RuntimeOptions {
   /** Desktop updater validation: prohibit task execution until this process exits. */
   updateValidation?: boolean;
+  /** Open the runtime for requests without taking process ownership until explicit activation. */
+  deferBackgroundTasks?: boolean;
   /** Optional native transport seam for embedders and isolated protocol tests. */
   computerUseClientFactory?: LcuDeps['clientFactory'];
   repoRoot: string;
@@ -545,6 +547,20 @@ function latestVisibleUserTrigger(store: GoalTriggerStore, sessionId: string): M
   return undefined;
 }
 
+/** Room APIs can wake the scheduler directly, outside the runtime's periodic tick. */
+class RuntimeBotRoomService extends BotRoomService {
+  constructor(host: BotRoomHost, options: { recover: boolean; canTick: () => boolean }) {
+    super(host, { recover: options.recover });
+    this.canTick = options.canTick;
+  }
+
+  private readonly canTick: () => boolean;
+
+  override async tick(): Promise<void> {
+    if (this.canTick()) await super.tick();
+  }
+}
+
 export class RawAgentRuntime {
   private readonly log = createLogger('runtime');
   readonly repoRoot: string;
@@ -585,6 +601,7 @@ export class RawAgentRuntime {
   private readonly activeUploadControllers = new Map<string, Set<AbortController>>();
   /** Tracks sessions currently in runSession() to prevent concurrent runs on the same session. */
   private readonly runningSessions = new Map<string, Promise<SessionRecord>>();
+  private destroying = false;
   private destroyed = false;
   private readonly pendingTraceWrites = new Map<string, Set<Promise<void>>>();
   /** Late subscribers (Lab follow after ask_user) receive chunks from the in-flight run. */
@@ -629,6 +646,7 @@ export class RawAgentRuntime {
   private releaseProcessOwnership: () => void = () => {};
   private ownsRuntimeLock = false;
   private loggedUnownedScheduler = false;
+  private readonly deferredBackgroundTasks: boolean;
 
   private desktopUpdateSuspended = false;
   private pendingSessionAdmissions = 0;
@@ -637,6 +655,12 @@ export class RawAgentRuntime {
 
   get activeExecutionCount(): number {
     return this.runningSessions.size + this.backgroundJobAborts.size + this.pendingSessionAdmissions;
+  }
+
+  get hasProcessOwnership(): boolean { return this.ownsRuntimeLock; }
+
+  private get backgroundTasksPaused(): boolean {
+    return this.destroying || this.desktopUpdateSuspended || (this.deferredBackgroundTasks && !this.ownsRuntimeLock);
   }
 
   suspendForDesktopUpdate(): void { this.desktopUpdateSuspended = true; }
@@ -648,6 +672,7 @@ export class RawAgentRuntime {
       this.emitTrace(sessionId, { kind: event.kind, payload: { ...event.payload } });
     });
     this.desktopUpdateSuspended = options.updateValidation === true;
+    this.deferredBackgroundTasks = options.deferBackgroundTasks === true;
     this.repoRoot = options.repoRoot;
     this.stateDir = options.stateDir;
     this.hooks = createKernelHookRegistry();
@@ -667,32 +692,14 @@ export class RawAgentRuntime {
     } finally {
       logStartupPhase(undefined, { phase: 'sqlite_open', scope: 'boot', durationMs: Date.now() - sqliteStarted });
     }
-    let interruptedSubagents: SessionRecord[] = [];
     const ownershipStarted = Date.now();
     try {
-      try {
-        const ownership = acquireRuntimeProcessOwnership(this.store);
-        if (ownership) {
-          this.ownsRuntimeLock = true;
-          this.releaseProcessOwnership = ownership.release;
-          recoverInterruptedSessions(this.store);
-          recoverBotWork(this.store);
-          sweepOrphanBackgroundJobs(this.store, new Set<string>());
-          interruptedSubagents = markInterruptedSubagentsUnknown(this.store);
-        }
-      } catch (error) {
-        this.releaseProcessOwnership();
-        this.store.db.close();
-        throw error;
-      }
+      if (!this.deferredBackgroundTasks) this.acquireProcessOwnership(() => this.recoverProcessState());
+    } catch (error) {
+      this.store.db.close();
+      throw error;
     } finally {
       logStartupPhase(undefined, { phase: 'ownership_recover', scope: 'boot', durationMs: Date.now() - ownershipStarted });
-    }
-    if (interruptedSubagents.length > 0) {
-      this.log.warn('in-flight subagents marked unknown after restart', {
-        count: interruptedSubagents.length,
-        sessionIds: interruptedSubagents.map((session) => session.id)
-      });
     }
     this.workspaceManager = new WorkspaceManager(join(this.stateDir, 'workspaces'), this.repoRoot);
     this.modelAdapter = options.modelAdapter ?? createModelAdapterFromEnvOrHeuristic(process.env);
@@ -980,11 +987,14 @@ export class RawAgentRuntime {
       if (!tool) return { ok: false, content: 'MCP tool is unavailable: ' + name };
       return tool.execute(ctx, args);
     });
-    this.rooms = new BotRoomService({ store: this.store,
+    this.rooms = new RuntimeBotRoomService({ store: this.store,
       createChatSession: (input) => this.createChatSession(input),
       runSession: (id, options) => this.runSession(id, options), cancelSession: (id) => this.cancelSession(id),
       isSessionRunning: (id) => this.runningSessions.has(id),
-      hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since) });
+      hasUnconfirmedEffects: (id, since) => this.hasUnconfirmedEffects(id, since) }, {
+      recover: this.ownsRuntimeLock,
+      canTick: () => this.ownsRuntimeLock && !this.destroying
+    });
     this.tools.push(...createProductAdminTools({
       store: this.store,
       facade: sessionFacadeFrom(this.l5()),
@@ -1050,7 +1060,57 @@ export class RawAgentRuntime {
     }));
     logStartupPhase(undefined, { phase: 'tool_assemble', scope: 'boot', durationMs: Date.now() - toolAssembleStarted });
     this.libraryIndex = new LibraryIndexWatcher(this.store);
+    if (this.ownsRuntimeLock) this.refreshLibraryIndex();
+  }
+
+  /** Promote a warm runtime once its predecessor has released process ownership. */
+  activateBackgroundTasks(): boolean {
+    if (this.destroying || !this.store.db.isOpen) return false;
+    if (this.ownsRuntimeLock) return true;
+    if (!this.acquireProcessOwnership(() => {
+      this.recoverProcessState();
+      this.rooms.recoverInterrupted();
+      this.store.sidechats.recoverInterrupted();
+    })) return false;
     this.refreshLibraryIndex();
+    return true;
+  }
+
+  private acquireProcessOwnership(recover: () => void): boolean {
+    const ownership = acquireRuntimeProcessOwnership(this.store);
+    if (!ownership) return false;
+    this.ownsRuntimeLock = true;
+    this.releaseProcessOwnership = ownership.release;
+    this.loggedUnownedScheduler = false;
+    try {
+      recover();
+      return true;
+    } catch (error) {
+      this.clearProcessOwnership();
+      throw error;
+    }
+  }
+
+  private clearProcessOwnership(): void {
+    try {
+      this.releaseProcessOwnership();
+    } finally {
+      this.releaseProcessOwnership = () => {};
+      this.ownsRuntimeLock = false;
+    }
+  }
+
+  private recoverProcessState(): void {
+    recoverInterruptedSessions(this.store);
+    recoverBotWork(this.store);
+    sweepOrphanBackgroundJobs(this.store, this.liveBackgroundJobIds());
+    const interruptedSubagents = markInterruptedSubagentsUnknown(this.store);
+    if (interruptedSubagents.length > 0) {
+      this.log.warn('in-flight subagents marked unknown after restart', {
+        count: interruptedSubagents.length,
+        sessionIds: interruptedSubagents.map((session) => session.id)
+      });
+    }
   }
 
   private createGoalWorkerSession(
@@ -1130,7 +1190,7 @@ export class RawAgentRuntime {
    */
   refreshLibraryIndex(): void {
     const watcher = this.libraryIndex;
-    if (!watcher || this.libraryIndexKick) return;
+    if (!this.ownsRuntimeLock || this.destroying || !watcher || this.libraryIndexKick) return;
     this.libraryIndexKick = setImmediate(() => {
       this.libraryIndexKick = undefined;
       if (this.libraryIndex !== watcher) return;
@@ -1145,7 +1205,7 @@ export class RawAgentRuntime {
 
   /** Tick due cron jobs: append prompt to owning session and enqueue a run. */
   async tickCronJobs(): Promise<number> {
-    if (this.desktopUpdateSuspended) return 0;
+    if (this.backgroundTasksPaused) return 0;
     return tickCronJobsFn(schedulerFrom(this.l5()));
   }
 
@@ -1795,7 +1855,7 @@ export class RawAgentRuntime {
 
   private scheduleRunningGoalTick(): void {
     setImmediate(() => {
-      if (!this.store.db.isOpen || !this.ownsRuntimeLock || this.desktopUpdateSuspended) return;
+      if (!this.store.db.isOpen || !this.ownsRuntimeLock || this.backgroundTasksPaused) return;
       void tickBotGoals(this.goalRuntimeHost()).catch(error => this.log.warn('Goal control scheduler failed', { error: String(error) }));
     });
   }
@@ -2075,7 +2135,7 @@ export class RawAgentRuntime {
   }
 
   async runScheduler(options?: { background?: boolean }): Promise<void> {
-    if (this.desktopUpdateSuspended) return;
+    if (this.backgroundTasksPaused) return;
     if (!this.ownsRuntimeLock) {
       if (!this.loggedUnownedScheduler) {
         this.loggedUnownedScheduler = true;
@@ -2438,7 +2498,7 @@ export class RawAgentRuntime {
   }
 
   private drainHumanContinuations(): Promise<void> {
-    if (this.desktopUpdateSuspended) return Promise.resolve();
+    if (this.backgroundTasksPaused) return Promise.resolve();
     return drainHumanContinuations({ store: this.store, runSession: (id) => this.runSession(id),
       isSessionRunning: (id) => this.runningSessions.has(id),
       hasUnconfirmedEffects: (id) => this.hasUnconfirmedEffects(id, '1970-01-01T00:00:00.000Z'), log: this.log });
@@ -2717,6 +2777,7 @@ export class RawAgentRuntime {
 
   /** Gracefully shut down all in-flight work, MCP sessions, and release SQLite. */
   async destroy(): Promise<void> {
+    this.destroying = true;
     this.cancelLibraryIndexKick();
     this.libraryIndex?.stop();
     await stopBotSummaries(this.store);
@@ -2733,14 +2794,10 @@ export class RawAgentRuntime {
       backgroundJobAborts: this.backgroundJobAborts,
       mcpManager: this.mcpManager,
       store: this.store,
-      beforeClose: () => {
-        try {
-          flushPreparedContextSnapshots(this.store);
-        } finally {
-          this.releaseProcessOwnership();
-        }
-      }
+      beforeClose: () => flushPreparedContextSnapshots(this.store)
     });
+    // Closing the store drops writer and sidechat locks. Keep recovery fenced until then.
+    if (!this.store.db.isOpen) this.clearProcessOwnership();
     await this.drainPendingTraceWrites();
   }
 
