@@ -103,3 +103,69 @@ test('IM stream preserves afterSeq across initial 503 retries until a real event
   assert.equal(calls[2]!.url, '/api/im/channels/chan/events/stream');
   assert.equal(calls[2]!.lastEventId, '8');
 });
+
+test('IM stream treats event: draining as silent handover, does not forward it as a notification or onError, reconnects with Last-Event-ID, then delivers the next real event [AC:daemon-blue-green-phase2a#AC-5]', async () => {
+  const calls: Array<{ url: string; lastEventId: string | null }> = [];
+  const notifications: unknown[] = [];
+  const errors: string[] = [];
+  let streamHandle: ImEventStream | undefined;
+  const fetcher: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), lastEventId: new Headers(init?.headers).get('Last-Event-ID') });
+    return new Response(stream(
+      calls.length === 1
+        ? 'id: 8\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e8"}}\n\nevent: draining\ndata: {"reason":"deploy","graceMs":3000}\n\n'
+        : 'id: 9\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e9"}}\n\n'
+    ), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  streamHandle = subscribeImEvents('chan', (notification) => {
+    notifications.push(notification);
+    if (notifications.length === 2) streamHandle?.close();
+  }, { fetch: fetcher, afterSeq: 6, reconnectDelayMs: 0, onError: (error) => errors.push(error.message) });
+  await streamHandle.closed;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.url, '/api/im/channels/chan/events/stream?afterSeq=6');
+  assert.equal(calls[1]!.url, '/api/im/channels/chan/events/stream');
+  assert.equal(calls[1]!.lastEventId, '8');
+  assert.equal(notifications.length, 2);
+  assert.deepEqual(notifications.map((item) => (item as { event?: { id?: string } }).event?.id), ['e8', 'e9']);
+  assert.deepEqual(errors, []);
+});
+
+test('IM stream close() during draining reconnect wait prevents another fetch [AC:daemon-blue-green-phase2a#AC-5]', async () => {
+  let calls = 0;
+  let cancelled = false;
+  let timedOut = false;
+  const errors: string[] = [];
+  const encoder = new TextEncoder();
+  let streamHandle: ImEventStream | undefined;
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    if (calls > 1) {
+      return new Response(stream(
+        'id: 9\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e9"}}\n\n'
+      ), { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('id: 8\nevent: draining\ndata: {"reason":"deploy","graceMs":3000}\n\n'));
+      },
+      cancel() {
+        cancelled = true;
+        queueMicrotask(() => streamHandle?.close());
+      }
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  streamHandle = subscribeImEvents('chan', () => {
+    throw new Error('draining must not be forwarded as a notification');
+  }, { fetch: fetcher, reconnectDelayMs: 0, onError: (error) => errors.push(error.message) });
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    streamHandle?.close();
+  }, 1_000);
+  await streamHandle.closed;
+  clearTimeout(timeout);
+  assert.equal(timedOut, false);
+  assert.equal(cancelled, true);
+  assert.equal(calls, 1);
+  assert.deepEqual(errors, []);
+});
