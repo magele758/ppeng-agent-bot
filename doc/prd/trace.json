@@ -3270,6 +3270,14 @@
       ]
     },
     {
+      "id": "daemon-graceful-drain-phase1",
+      "title": "Daemon 优雅摘流、SSE/WS 排空与部署配置加固（Phase 1）",
+      "tests": [
+        "apps/daemon/test/graceful-shutdown-drain.test.ts",
+        "scripts/test/deploy-manifests-drain.test.mjs"
+      ]
+    },
+    {
       "id": "daemon-soak-and-parser-fuzz",
       "title": "会话泄漏浸泡与解析器变异",
       "tests": [

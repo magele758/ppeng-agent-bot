@@ -1,0 +1,28 @@
+id: daemon-graceful-drain-phase1
+title: Daemon 优雅摘流、SSE/WS 排空与部署配置加固（Phase 1）
+status: implemented
+notes: |
+  assumedApproval: standing-order-2026-10-22
+requirement: |
+  Phase 1 要求守护进程停机时立即摘流并有限时地排空活跃 SSE 和实时语音 WebSocket 连接，同时加固 K8s 与 Helm 的探针、终止时序及单卷重建策略。
+criteria:
+  - id: AC-1
+    given: 守护进程正常运行且就绪探针返回 200
+    when: 守护进程开始优雅停机
+    then: 就绪探针立即返回禁止缓存的 503，报告正在摘流且不再接收流量，存活探针在预排空期间仍返回 200
+  - id: AC-2
+    given: 客户端正在接收活跃的 SSE 事件流
+    when: 守护进程开始排空连接
+    then: 现有流和此时仍能建立的流会收到含原因和宽限时长的排空通知，流全部自然结束或由客户端断开后立即收尾，无需等满宽限期
+  - id: AC-3
+    given: 客户端已连上实时语音 WebSocket
+    when: 守护进程开始排空连接
+    then: 新的连接升级及连接凭证请求返回 503，活跃连接收到排空通知并可在自然断开后提前收尾，超期未断的连接收到 1001 关闭帧并被回收
+  - id: AC-4
+    given: 守护进程可能有在宽限期内始终未关闭的 SSE 流，也可能没有活跃连接
+    when: 发起停机并重复发起停机请求
+    then: 超期 SSE 连接被强制关闭，重复请求共用同一次停机并得到相同结果，没有活跃连接时立即完成排空
+  - id: AC-5
+    given: 通过 K8s 清单或 Helm 部署使用 ReadWriteOnce 单卷的守护进程
+    when: 部署执行终止或替换
+    then: 就绪和存活探针分别判断接流和存活，终止宽限期覆盖停止前钩子及应用排空窗口，并以安全重建策略避免新旧实例跨节点同时挂载单卷
