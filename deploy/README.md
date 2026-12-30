@@ -1,11 +1,11 @@
 # Deployment
 
-## Phase 2A：单机蓝绿 supervisor（可选）
+## Phase 2A：单机蓝绿 supervisor（默认启用）
 
-在仓库根目录构建好 daemon 及依赖后，选择以下方式启动，**不要同时启动占用同一端口的 Compose daemon**：
+在仓库根目录构建好 daemon 及依赖后，直接启动 supervisor 即可启用单机蓝绿双端口热切流（**不要同时启动占用同一端口的 Compose daemon**；如需回退旧版先停后启直连模式，显式设置 `SUPERVISOR_BLUE_GREEN=0`）：
 
 ```bash
-SUPERVISOR_BLUE_GREEN=1 RAW_AGENT_DAEMON_PORT=37070 pnpm run start:supervised
+RAW_AGENT_DAEMON_PORT=37070 pnpm run start:supervised
 ```
 
 - 同机 web-console 设置 `DAEMON_PROXY_TARGET=http://127.0.0.1:37070`。这个端口由 supervisor 监听，两个 daemon 槽位只用本机回环端口。

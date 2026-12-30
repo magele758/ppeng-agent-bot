@@ -117,6 +117,30 @@ test('the fallback re-arms when ownership remains busy past its deadline [AC:dae
   assert.equal(activate.mock.callCount(), 1);
 });
 
+test('explicit activation timeout schedules prompt fallback retry even when initial fallbackMs is long [AC:daemon-blue-green-phase2a#AC-4]', {
+  timeout: 5000
+}, async t => {
+  let ownershipAvailable = false;
+  const activate = t.mock.fn();
+  const coordinator = new BackgroundTaskCoordinator({
+    defer: true,
+    fallbackMs: 60_000,
+    retryIntervalMs: 10,
+    acquireTimeoutMs: 25,
+    tryAcquireOwnership: () => ownershipAvailable,
+    onActivate: activate,
+    log: { info() {}, warn() {}, error() {} }
+  });
+  t.after(() => coordinator.stop());
+  coordinator.armStandby();
+  assert.equal(await coordinator.requestActivation('ipc'), false);
+  assert.equal(coordinator.isActive(), false);
+
+  ownershipAvailable = true;
+  await waitUntil(() => coordinator.isActive(), 2000);
+  assert.equal(activate.mock.callCount(), 1);
+});
+
 test('stop cancels lock retries and fallback activation [AC:daemon-blue-green-phase2a#AC-4]', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   let ownershipAvailable = false;

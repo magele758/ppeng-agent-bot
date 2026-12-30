@@ -44,6 +44,7 @@ export interface PlayStreamDrainResult {
 
 export interface PlayStreamResumeOptions extends PlayStreamDrainOptions {
   signal?: AbortSignal;
+  canResume?: () => boolean;
   resume: () => Promise<Response | undefined>;
   wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -214,16 +215,20 @@ async function consumePlaySseReader(
   drain: PlayStreamDrainState,
 ): Promise<boolean> {
   let buf = '';
-  while (true) {
-    const chunk = await reader.read();
-    if (chunk.done) return false;
-    buf = feedSseBuffer(buf, chunk.value, decoder, (event, payload) => {
-      dispatchPlayStreamEvent(onEvent, drain, event, payload);
-    });
-    if (drain.notice) {
-      await cancelPlaySseReader(reader);
-      return true;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return false;
+      buf = feedSseBuffer(buf, chunk.value, decoder, (event, payload) => {
+        dispatchPlayStreamEvent(onEvent, drain, event, payload);
+      });
+      if (drain.notice) {
+        await cancelPlaySseReader(reader);
+        return true;
+      }
     }
+  } finally {
+    releasePlaySseReader(reader);
   }
 }
 
@@ -238,19 +243,31 @@ function dispatchPlayStreamEvent(
   onEvent(event, payload);
 }
 
+function releasePlaySseReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  try {
+    reader.releaseLock();
+  } catch {
+    /* Reader lock may already be released after cancel. */
+  }
+}
+
 async function cancelPlaySseReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
   try {
     await reader.cancel();
-    reader.releaseLock();
   } catch {
     /* The draining daemon may already have closed the old connection. */
   }
+}
+
+function canResumePlayStream(options: PlayStreamResumeOptions): boolean {
+  return options.canResume ? options.canResume() : true;
 }
 
 async function resumePlayStreamAfterDrain(
   options: PlayStreamResumeOptions,
   drain: PlayStreamDrainState,
 ): Promise<Response | undefined> {
+  if (!canResumePlayStream(options)) return undefined;
   while (!playDrainReconnectsExhausted(drain, options)) {
     const delayMs = takePlayDrainReconnectDelayMs(drain, options);
     await playStreamDrainWait(options, delayMs);

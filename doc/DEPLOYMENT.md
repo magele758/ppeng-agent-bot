@@ -174,13 +174,13 @@ web:
 
 ## Phase 2A：单机蓝绿切流
 
-适用于同一台主机上由一个 [supervisor](../scripts/supervisor.mjs) 管理的 daemon。先构建 daemon 及依赖，再从仓库根目录启动：
+适用于同一台主机上由一个 [supervisor](../scripts/supervisor.mjs) 管理的 daemon。**蓝绿模式默认启用**（未设置 `SUPERVISOR_BLUE_GREEN` 或设为真值时均开启）。先构建 daemon 及依赖，再从仓库根目录启动：
 
 ```bash
-SUPERVISOR_BLUE_GREEN=1 RAW_AGENT_DAEMON_PORT=37070 pnpm run start:supervised
+RAW_AGENT_DAEMON_PORT=37070 pnpm run start:supervised
 ```
 
-supervisor 占用固定入口端口，蓝、绿两个 daemon 槽位分别使用本机回环端口。客户端、探针和 web-console 的 `DAEMON_PROXY_TARGET` 始终指向入口（同机示例：`http://127.0.0.1:37070`），不要直连槽位。首次启用前先停掉占用该端口的独立 daemon；要恢复先停后启的模式，停止 supervisor，移除 `SUPERVISOR_BLUE_GREEN` 后重新启动。
+supervisor 占用固定入口端口，蓝、绿两个 daemon 槽位分别使用本机回环端口。客户端、探针和 web-console 的 `DAEMON_PROXY_TARGET` 始终指向入口（同机示例：`http://127.0.0.1:37070`），不要直连槽位。首次启用前先停掉占用该端口的独立 daemon；要回退为旧版先停后启的直连模式，需停止 supervisor 并显式设置 `SUPERVISOR_BLUE_GREEN=0`（或 `false` / `no` / `off`）后重新启动。
 
 ### 触发与检查
 

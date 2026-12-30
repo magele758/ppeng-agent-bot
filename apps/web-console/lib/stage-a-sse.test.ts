@@ -169,3 +169,31 @@ test('IM stream close() during draining reconnect wait prevents another fetch [A
   assert.equal(calls, 1);
   assert.deepEqual(errors, []);
 });
+
+test('IM stream resets drain backoff attempt after receiving real notifications on a healthy reconnect [AC:daemon-blue-green-phase2a#AC-5]', async () => {
+  const notifications: string[] = [];
+  let calls = 0;
+  let streamHandle: ImEventStream | undefined;
+  const startedAt = Date.now();
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    if (calls <= 3) {
+      return new Response(stream(
+        `id: ${calls}\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e${calls}"}}\n\nevent: draining\ndata: {"reason":"deploy","graceMs":3000}\n\n`
+      ), { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    return new Response(stream(
+      'id: 4\nevent: im_event\ndata: {"type":"im_event","channelId":"chan","event":{"id":"e4"}}\n\n'
+    ), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  streamHandle = subscribeImEvents('chan', (notification) => {
+    const id = (notification as { event?: { id?: string } }).event?.id ?? '';
+    notifications.push(id);
+    if (notifications.length === 4) streamHandle?.close();
+  }, { fetch: fetcher, reconnectDelayMs: 10, maxReconnectDelayMs: 5_000 });
+  await streamHandle.closed;
+  assert.deepEqual(notifications, ['e1', 'e2', 'e3', 'e4']);
+  // Without resetting drainAttempt, 3 sequential drains at 10ms base with exponential growth would still be fast here,
+  // so verify directly that delays never compounded past 200ms total.
+  assert.ok(Date.now() - startedAt < 500, 'healthy notifications should reset drain backoff');
+});

@@ -376,3 +376,48 @@ test('attachDrainingEventSource still hands over when the draining frame has no 
     harness.close();
   }
 });
+
+test('readPlayStreamWithDrain releases reader lock when onEvent throws and skips retry sleeps when canResume is false [AC:daemon-blue-green-phase2a#AC-5]', async () => {
+  const errorRes = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('event: error\ndata: {"message":"boom"}\n\n'));
+        controller.close();
+      },
+    }),
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  );
+  await assert.rejects(
+    readPlayStreamWithDrain(
+      errorRes,
+      () => { throw new Error('stream error'); },
+      { resume: async () => undefined },
+    ),
+    /stream error/,
+  );
+  assert.equal(errorRes.body?.locked, false, 'reader lock must be released after onEvent throws');
+
+  let waited = 0;
+  let resumed = 0;
+  const drainRes = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('event: draining\ndata: {"reason":"deploy","graceMs":1000}\n\n'));
+        controller.close();
+      },
+    }),
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  );
+  const outcome = await readPlayStreamWithDrain(
+    drainRes,
+    () => {},
+    {
+      canResume: () => false,
+      wait: async () => { waited += 1; },
+      resume: async () => { resumed += 1; return undefined; },
+    },
+  );
+  assert.deepEqual(outcome, { drained: true, reconnects: 0 });
+  assert.equal(waited, 0, 'should not sleep through retry intervals when no resume target exists');
+  assert.equal(resumed, 0);
+});

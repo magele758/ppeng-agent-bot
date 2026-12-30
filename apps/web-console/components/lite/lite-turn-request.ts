@@ -137,6 +137,7 @@ export async function readLiteTurnStream(
   };
   await readPlayStreamWithDrain(response, handleEvent, {
     signal: options.signal,
+    canResume: () => Boolean(playDrainResumeRequest(options.sessionId)),
     resume: () => fetchPlayStreamResume(playDrainResumeRequest(options.sessionId), options.signal),
   });
   return sawTerminal;

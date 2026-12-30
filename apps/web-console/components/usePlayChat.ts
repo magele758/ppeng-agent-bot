@@ -2101,6 +2101,7 @@ export function usePlayChat(deps: PlayChatDeps) {
     };
     await readPlayStreamWithDrain(res, handleSseEvent, {
       signal: opts?.signal,
+      canResume: () => Boolean(playDrainResumeRequest(streamSessionId ?? resumeSessionId)),
       resume: () => fetchPlayStreamResume(
         playDrainResumeRequest(streamSessionId ?? resumeSessionId),
         opts?.signal,

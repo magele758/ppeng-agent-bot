@@ -178,6 +178,16 @@ function parseImNotification(message: StageASseMessage): ImStreamNotification | 
   }
 }
 
+function deliverImNotification(
+  state: ImStreamRunState,
+  notification: ImStreamNotification,
+  message: StageASseMessage,
+  onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void
+): void {
+  state.drainAttempt = 0;
+  onNotification(notification, message);
+}
+
 function dispatchImMessage(
   message: StageASseMessage,
   state: ImStreamRunState,
@@ -190,7 +200,7 @@ function dispatchImMessage(
     return;
   }
   const notification = parseImNotification(message);
-  if (notification) onNotification(notification, message);
+  if (notification) deliverImNotification(state, notification, message, onNotification);
 }
 
 function dispatchImMessages(

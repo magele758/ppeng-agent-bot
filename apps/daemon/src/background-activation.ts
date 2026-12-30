@@ -95,7 +95,11 @@ export class BackgroundTaskCoordinator {
   private async acquireAndActivate(source: string): Promise<boolean> {
     try {
       if (!(await this.acquireOwnership())) {
-        if (!this.isStopped()) this.options.log?.warn('Background task ownership unavailable', { source });
+        if (!this.isStopped()) {
+          this.options.log?.warn('Background task ownership unavailable', { source });
+          this.clearFallback();
+          this.scheduleFallbackRetry();
+        }
         return false;
       }
       return await this.activate(source);
