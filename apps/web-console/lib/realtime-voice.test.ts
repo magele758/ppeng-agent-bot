@@ -1431,3 +1431,153 @@ test('lite-media-draft voice sync redacts secrets, strips raw log bodies, and ad
   assert.equal(formatted.includes('tok_abc1234567'), false);
   assert.equal(formatted.includes('mySecret99'), false);
 });
+
+test('createRealtimeVoiceTransport HTTP+SSE draining event reconnects without fatal error [AC:daemon-blue-green-phase2a#AC-5]', async () => {
+  const clock = createFakeClock();
+  const sources: MockVoiceEventSource[] = [];
+  const events: RealtimeVoiceSseEvent[] = [];
+  const fatal: string[] = [];
+
+  const transport = createRealtimeVoiceTransport({
+    sessionId: 'sess-drain-sse',
+    callId: 'call-drain-sse',
+    audioFormat: 'pcm_24khz',
+    preferWs: false,
+    reconnectGraceMs: 8000,
+    initialBackoffMs: 400,
+    maxBackoffMs: 2500,
+    onEvent: (ev) => events.push(ev),
+    onFatalError: (msg) => fatal.push(msg),
+    deps: {
+      openEventSource: (url) => {
+        const es = new MockVoiceEventSource(url);
+        sources.push(es);
+        return es;
+      },
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      random: () => 0,
+    },
+  });
+
+  assert.equal(await transport.connect(), 'http_sse');
+  assert.equal(sources.length, 1);
+
+  sources[0].emit('error', JSON.stringify({ type: 'error', callId: 'call-drain-sse', message: 'model_busy' }));
+  assert.equal(transport.getState().reconnecting, false);
+  assert.equal(events.at(-1)?.type, 'error');
+
+  sources[0].emit('draining', JSON.stringify({ reason: 'deploy', graceMs: 3000 }));
+  assert.equal(sources[0].closed, true);
+  assert.equal(transport.getState().reconnecting, true);
+  assert.equal(transport.getState().connected, false);
+  assert.equal(fatal.length, 0);
+  assert.equal(events.some((e) => e.type === 'error' && /grace/i.test(e.message)), false);
+  assert.equal(clock.recordedDelays.at(-1), 400);
+
+  await clock.advance(400);
+  assert.equal(sources.length, 2);
+  sources[1].emit('open');
+  assert.equal(transport.getState().reconnecting, false);
+  assert.equal(transport.getState().connected, true);
+  assert.equal(fatal.length, 0);
+
+  transport.close();
+  assert.equal(clock.pendingCount(), 0);
+  assert.equal(sources[1].closed, true);
+});
+
+test('createRealtimeVoiceTransport WS draining JSON reconnects without fatal error and close clears timers [AC:daemon-blue-green-phase2a#AC-5]', async () => {
+  const clock = createFakeClock();
+  const sockets: MockVoiceSocket[] = [];
+  const events: RealtimeVoiceSseEvent[] = [];
+  const fatal: string[] = [];
+  let ticketSeq = 0;
+
+  const transport = createRealtimeVoiceTransport({
+    sessionId: 'sess-drain-ws',
+    callId: 'call-drain-ws',
+    audioFormat: 'pcm_24khz',
+    reconnectGraceMs: 8000,
+    initialBackoffMs: 400,
+    maxBackoffMs: 2500,
+    onEvent: (ev) => events.push(ev),
+    onFatalError: (msg) => fatal.push(msg),
+    deps: {
+      requestWsTicket: async () => {
+        ticketSeq += 1;
+        return {
+          callId: 'call-drain-ws',
+          ticket: `tok-drain-${ticketSeq}`,
+          wsUrl: `ws://127.0.0.1:9200/ws/realtime-voice?ticket=tok-drain-${ticketSeq}`,
+          expiresAt: '2026-12-18T08:00:00.000Z',
+          transport: 'ws',
+        };
+      },
+      createWebSocket: (url) => {
+        const socket = new MockVoiceSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      random: () => 0,
+    },
+  });
+
+  const connecting = transport.connect();
+  await flushMicrotasks();
+  sockets[0].triggerOpen();
+  assert.equal(await connecting, 'ws');
+
+  sockets[0].triggerMessage(JSON.stringify({
+    type: 'error',
+    callId: 'call-drain-ws',
+    message: 'model_busy',
+  }));
+  assert.equal(transport.getState().reconnecting, false);
+  assert.equal(events.at(-1)?.type, 'error');
+
+  sockets[0].triggerMessage(JSON.stringify({
+    type: 'draining',
+    callId: 'call-drain-ws',
+    reason: 'deploy',
+    graceMs: 3000,
+  }));
+  assert.equal(sockets[0].closed, true);
+  assert.equal(transport.getState().reconnecting, true);
+  assert.equal(transport.getState().connected, false);
+  assert.equal(fatal.length, 0);
+  assert.equal(events.some((e) => (e as { type: string }).type === 'draining'), false);
+  assert.equal(clock.recordedDelays.at(-1), 400);
+
+  sockets[0].triggerClose(1001, 'draining');
+  assert.equal(sockets.length, 1);
+  assert.equal(clock.pendingCount(), 1);
+  assert.equal(transport.getState().reconnecting, true);
+
+  await clock.advance(400);
+  assert.equal(sockets.length, 2);
+  sockets[1].triggerOpen();
+  await flushMicrotasks();
+  assert.equal(transport.getState().reconnecting, false);
+  assert.equal(transport.getState().connected, true);
+  assert.equal(fatal.length, 0);
+  assert.equal(ticketSeq, 2);
+
+  sockets[1].triggerMessage(JSON.stringify({
+    type: 'draining',
+    callId: 'call-drain-ws',
+    reason: 'deploy',
+    graceMs: 3000,
+  }));
+  assert.equal(transport.getState().reconnecting, true);
+  transport.close();
+  assert.equal(clock.pendingCount(), 0);
+  assert.equal(sockets[1].closed, true);
+  await clock.advance(8000);
+  assert.equal(sockets.length, 2);
+  assert.equal(fatal.length, 0);
+});

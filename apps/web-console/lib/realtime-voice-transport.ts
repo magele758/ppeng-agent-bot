@@ -23,6 +23,12 @@ import {
   type RealtimeVoiceSseEvent,
   type RealtimeVoiceWsTicket,
 } from './realtime-voice.ts';
+import {
+  computeSseDrainReconnectDelayMs,
+  nextSseDrainAttempt,
+  parseSseDrainNotice,
+  SSE_DRAINING_EVENT,
+} from './sse-draining.ts';
 
 const WS_READY_STATE_OPEN = 1;
 const DEFAULT_WS_CONNECT_TIMEOUT_MS = 3000;
@@ -96,6 +102,7 @@ export interface RealtimeVoiceTransportDeps {
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+  random?: () => number;
 }
 
 export interface RealtimeVoiceTransportOptions {
@@ -145,6 +152,7 @@ interface ResolvedDeps {
   now: () => number;
   setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
+  random: () => number;
 }
 
 interface TimedAbortHandle {
@@ -213,6 +221,10 @@ function defaultNow(): number {
   return Date.now();
 }
 
+function defaultRandom(): number {
+  return Math.random();
+}
+
 function resolveConfig(options: RealtimeVoiceTransportOptions): ResolvedConfig {
   return {
     preferWs: pick(options.preferWs, true),
@@ -237,6 +249,7 @@ function resolveDeps(partial?: RealtimeVoiceTransportDeps): ResolvedDeps {
     now: pick(src.now, defaultNow),
     setTimer: pick(src.setTimer, defaultSetTimer),
     clearTimer: pick(src.clearTimer, defaultClearTimer),
+    random: pick(src.random, defaultRandom),
   };
 }
 
@@ -528,11 +541,13 @@ function bindEventSourceListeners(
   onOpen: () => void,
   onData: (raw: string) => void,
   onTransportError: () => void,
+  onDrain: (raw: string) => void,
 ): void {
   source.addEventListener('open', () => onOpen());
   for (const name of SSE_DATA_EVENT_NAMES) {
     source.addEventListener(name, (event) => onData(eventText(event)));
   }
+  source.addEventListener(SSE_DRAINING_EVENT, (event) => onDrain(eventText(event)));
   source.addEventListener('error', (event) => handleSseErrorEvent(event, onData, onTransportError));
 }
 
@@ -929,10 +944,33 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
   }
 
   private handleIncomingTextEvent(raw: string): void {
+    if (this.consumeWsDrainNotice(raw)) return;
     const event = parseVoiceEvent(raw);
     if (!event) return;
     this.trackBinaryAudioMeta(event);
     this.deliverIncomingEvent(event);
+  }
+
+  private consumeWsDrainNotice(raw: string): boolean {
+    if (!parseSseDrainNotice('message', raw)) return false;
+    this.handleDrainHandover(this.generation);
+    return true;
+  }
+
+  private onSseDrainNotice(
+    source: RealtimeVoiceEventSourceLike,
+    token: number,
+    raw: string,
+  ): void {
+    if (this.es !== source || !this.isActiveToken(token)) return;
+    if (!parseSseDrainNotice(SSE_DRAINING_EVENT, raw)) return;
+    this.handleDrainHandover(token);
+  }
+
+  private handleDrainHandover(token: number): void {
+    if (!this.canReconnect(token)) return;
+    this.closeActiveConnections();
+    this.scheduleDrainReconnect(token);
   }
 
   private deliverIncomingEvent(event: RealtimeVoiceSseEvent): void {
@@ -1005,6 +1043,7 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
       () => this.onSseOpen(source, token),
       (raw) => this.onSseData(source, token, raw),
       () => this.onSseTransportError(source, token),
+      (raw) => this.onSseDrainNotice(source, token, raw),
     );
     return true;
   }
@@ -1152,6 +1191,34 @@ class RealtimeVoiceTransportController implements RealtimeVoiceTransport {
       remaining,
     );
     this.reconnectAttempt += 1;
+    this.reconnectTimer = this.deps.setTimer(() => this.onReconnectTimer(token), delay);
+  }
+
+  private scheduleDrainReconnect(token: number): void {
+    if (!this.canReconnect(token)) return;
+    this.clearReconnectTimer();
+    const remaining = this.ensureGraceStart();
+    if (remaining <= 0) {
+      this.expireReconnectGrace();
+      return;
+    }
+    this.enterReconnectingState();
+    this.armDrainBackoffTimer(token, remaining);
+  }
+
+  private drainReconnectDelayMs(remaining: number): number {
+    const delay = computeSseDrainReconnectDelayMs({
+      attempt: this.reconnectAttempt,
+      baseMs: this.config.initialBackoffMs,
+      maxMs: this.config.maxBackoffMs,
+      random: this.deps.random,
+    });
+    return Math.max(0, Math.min(remaining, delay));
+  }
+
+  private armDrainBackoffTimer(token: number, remaining: number): void {
+    const delay = this.drainReconnectDelayMs(remaining);
+    this.reconnectAttempt = nextSseDrainAttempt(this.reconnectAttempt);
     this.reconnectTimer = this.deps.setTimer(() => this.onReconnectTimer(token), delay);
   }
 
