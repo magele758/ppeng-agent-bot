@@ -162,10 +162,14 @@ async function startSupervisor(t, { dir, stateDir, daemonEntry, envOverrides = {
       return await closed;
     }
     child.kill('SIGTERM');
+    let timer;
     const result = await Promise.race([
       closed,
-      sleep(timeoutMs).then(() => null),
-    ]);
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
     if (result === null) {
       killSupervisorTree(child, 'SIGKILL');
       return await closed;
@@ -389,13 +393,16 @@ async function openSseStream(t, { port, path, headers = {} }) {
       if (!res.destroyed) res.destroy();
       if (!req.destroyed) req.destroy();
     },
-    waitForEnd: (timeoutMs = 5000) =>
-      Promise.race([
+    waitForEnd: (timeoutMs = 5000) => {
+      let timer;
+      return Promise.race([
         endedPromise,
-        sleep(timeoutMs).then(() => {
-          throw new Error(`SSE stream did not end within ${timeoutMs}ms`);
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`SSE stream did not end within ${timeoutMs}ms`)), timeoutMs);
+          timer.unref?.();
         }),
-      ]),
+      ]).finally(() => clearTimeout(timer));
+    },
   };
 }
 
@@ -768,7 +775,7 @@ function maxConcurrentLiveGenerations(events) {
   return peak;
 }
 
-describe('supervisor real multi-process blue-green E2E tests', () => {
+describe('supervisor real multi-process blue-green E2E tests', { concurrency: true }, () => {
   test(
     'real daemon SIGUSR2 cutover preserves zero-downtime HTTP, streams SSE draining, enforces two-process SQLite coexistence guardrails, and hands over ownership cleanly [AC:daemon-blue-green-phase2a#AC-1] [AC:daemon-blue-green-phase2a#AC-4]',
     { timeout: 45_000, skip: SKIP_POSIX },
@@ -1258,10 +1265,10 @@ describe('supervisor real multi-process blue-green E2E tests', () => {
   );
 
   test(
-    'stopChild grace aligns with RAW_AGENT_SHUTDOWN_GRACE_MS (>2s real SSE drain exits cleanly with code 0) and escalates stuck old slots to SIGKILL [AC:daemon-blue-green-phase2a#AC-3]',
+    'stopChild grace aligns with RAW_AGENT_SHUTDOWN_GRACE_MS (>2s real SSE drain exits cleanly with code 0) [AC:daemon-blue-green-phase2a#AC-3]',
     { timeout: 45_000, skip: SKIP_POSIX },
     async (t) => {
-      // Part A: real daemon drains an open /api/im/stream SSE for 2400ms (> old 2000ms hard-kill bug) and exits cleanly with code 0.
+      // Real daemon drains an open /api/im/stream SSE for 2400ms (> old 2000ms hard-kill bug) and exits cleanly with code 0.
       const dirSlow = createTempDir(t, 'bg-e2e-grace-slow');
       const stateDirSlow = join(dirSlow, 'state');
       const supSlow = await startSupervisor(t, {
@@ -1302,8 +1309,14 @@ describe('supervisor real multi-process blue-green E2E tests', () => {
 
       await waitForPublicReadiness(supSlow, (r) => r.backgroundTasksActive === true, 10_000);
       await supSlow.stopGracefully(8000);
+    },
+  );
 
-      // Part B: stuck old slot ignoring SIGTERM past SUPERVISOR_SHUTDOWN_GRACE_MS=500 is killed via SIGKILL and hands over to slot B.
+  test(
+    'stopChild escalates a stuck old slot ignoring SIGTERM past grace to SIGKILL and hands over to slot B [AC:daemon-blue-green-phase2a#AC-3]',
+    { timeout: 25_000, skip: SKIP_POSIX },
+    async (t) => {
+      // Stuck old slot ignoring SIGTERM past SUPERVISOR_SHUTDOWN_GRACE_MS=500 is killed via SIGKILL and hands over to slot B.
       const dirStuck = createTempDir(t, 'bg-e2e-grace-sigkill');
       const stateDirStuck = join(dirStuck, 'state');
       const { scriptPath: stuckScript } = writeStuckAndSerializationFixture(dirStuck, { ignoreSigtermOnGen: 1 });

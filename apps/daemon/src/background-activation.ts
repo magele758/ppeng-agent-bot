@@ -106,7 +106,8 @@ export class BackgroundTaskCoordinator {
     } catch (error) {
       if (this.isStopped()) return false;
       this.options.log?.error('Daemon background task activation failed', { source, error });
-      // Activation may have cleared the fallback timer before a startup hook failed.
+      // Clear any long initial fallback timer so recovery retries promptly.
+      this.clearFallback();
       this.scheduleFallbackRetry();
       return false;
     }
