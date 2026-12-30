@@ -94,6 +94,7 @@ import { externalAgentRoutes } from './routes/external-agents.js';
 import { sidechatRoutes } from './routes/sidechat.js';
 import { registeredMachinesRoutes } from './routes/registered-machines.js';
 import { realtimeVoiceRoutes } from './routes/realtime-voice.js';
+import type { GracefulShutdownController } from './graceful-shutdown.js';
 
 export interface DaemonAppDeps {
   runtime: RawAgentRuntime;
@@ -110,6 +111,10 @@ export interface DaemonAppDeps {
   gateway?: () => GatewayHandleContext | undefined;
   /** Runs after authentication; return false once a response was written (rate limiting). */
   admit?: (request: IncomingMessage, response: ServerResponse<IncomingMessage>, url: URL) => boolean;
+  /** Optional graceful shutdown controller for readiness 503 draining and SSE/WS teardown. */
+  shutdownController?: GracefulShutdownController;
+  /** Optional override for readiness shutdown check (defaults to shutdownController.isShuttingDown). */
+  isShuttingDown?: () => boolean;
 }
 
 export function withAgentsEtag(routes: RouteSpec[], runtime: Pick<RawAgentRuntime, 'ensureBuiltinAgentsSynced' | 'listAgents'>): RouteSpec[] {
@@ -131,10 +136,18 @@ export function withAgentsEtag(routes: RouteSpec[], runtime: Pick<RawAgentRuntim
 export function buildDaemonRouter(deps: DaemonAppDeps): Router {
   const { runtime, env, repoRoot } = deps;
   const policy = buildRoutePolicy({ runtime, owners: runtime.store.resourceOwners() });
+  const isShuttingDown =
+    deps.isShuttingDown ??
+    (deps.shutdownController ? () => deps.shutdownController!.isShuttingDown() : undefined);
   return new Router({ applyCors: deps.applyCors, readBody: deps.readBody, policy })
     .addAll(authRoutes({ runtime, authStore: deps.authStore, env }))
     .add(magpieCacheRoute(runtime.stateDir, deps.env))
-    .addAll(withAgentsEtag(miscRoutes(runtime, { pkgName: deps.pkgName, pkgVersion: deps.pkgVersion }), runtime))
+    .addAll(
+      withAgentsEtag(
+        miscRoutes(runtime, { pkgName: deps.pkgName, pkgVersion: deps.pkgVersion, isShuttingDown }),
+        runtime
+      )
+    )
     .addAll(sessionsRoutes(runtime))
     .addAll(sidechatRoutes(runtime,env))
     .addAll(composerHintRoutes(runtime))
@@ -187,7 +200,12 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .addAll(connectorRoutes(runtime))
     .addAll(modelProviderRoutes(runtime))
     .addAll(modelFallbackRoutes(runtime))
-    .addAll(realtimeVoiceRoutes(runtime))
+    .addAll(
+      realtimeVoiceRoutes(
+        runtime,
+        deps.shutdownController ? { shutdownController: deps.shutdownController } : undefined
+      )
+    )
     .addAll(secretsRoutes(runtime))
     .addAll(userVaultRoutes(runtime))
     .addAll(mcpOAuthRoutes(runtime))

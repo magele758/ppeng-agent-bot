@@ -1,6 +1,7 @@
 import { access, constants, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   ValidationError,
   attachExecutionFindings,
@@ -34,9 +35,57 @@ export function shouldResumeAfterApproval(
   return approvalStatus === 'rejected' && !pendingLeft;
 }
 
-interface MiscOptions {
+export interface MiscOptions {
   pkgName: string;
   pkgVersion: string;
+  isShuttingDown?: () => boolean;
+}
+
+function sendDrainingReadiness(response: ServerResponse<IncomingMessage>): void {
+  response.setHeader('cache-control', 'no-store');
+  json(response, 503, {
+    ready: false,
+    draining: true,
+    shuttingDown: true,
+    reason: 'daemon is shutting down',
+    checks: { acceptingTraffic: false }
+  });
+}
+
+async function checkStateDirWritable(
+  stateDir: string,
+  checks: Record<string, boolean>,
+  reasons: string[]
+): Promise<void> {
+  const probeFile = join(stateDir, `.ppeng-readiness-${randomUUID()}.tmp`);
+  try {
+    await writeFile(probeFile, '1');
+    await unlink(probeFile);
+    checks['stateDirWritable'] = true;
+  } catch {
+    checks['stateDirWritable'] = false;
+    reasons.push('stateDir not writable');
+  }
+}
+
+async function checkSqliteReadWrite(
+  runtime: RawAgentRuntime,
+  checks: Record<string, boolean>,
+  reasons: string[]
+): Promise<number | undefined> {
+  const dbPath = join(runtime.stateDir, 'runtime.sqlite');
+  try {
+    await access(dbPath, constants.R_OK | constants.W_OK);
+    const version = runtime.store.getSchemaVersion();
+    if (!Number.isInteger(version)) throw new Error('schema version unavailable');
+    checks['sqliteReadWrite'] = true;
+    return version;
+  } catch {
+    // Runtime initialization creates the DB before the HTTP server starts.
+    checks['sqliteReadWrite'] = false;
+    reasons.push('sqlite database is not readable/writable');
+    return undefined;
+  }
 }
 
 export function miscRoutes(runtime: RawAgentRuntime, opts: MiscOptions): RouteSpec[] {
@@ -56,34 +105,14 @@ export function miscRoutes(runtime: RawAgentRuntime, opts: MiscOptions): RouteSp
       method: 'GET',
       pattern: '/api/readiness',
       handler: async ({ response }) => {
+        if (opts.isShuttingDown?.()) {
+          sendDrainingReadiness(response);
+          return;
+        }
         const checks: Record<string, boolean> = {};
         const reasons: string[] = [];
-        let schemaVersion: number | undefined;
-
-        // Check stateDir is writable
-        const probeFile = join(runtime.stateDir, `.ppeng-readiness-${randomUUID()}.tmp`);
-        try {
-          await writeFile(probeFile, '1');
-          await unlink(probeFile);
-          checks['stateDirWritable'] = true;
-        } catch {
-          checks['stateDirWritable'] = false;
-          reasons.push('stateDir not writable');
-        }
-
-        // Check SQLite db file is accessible (readable after runtime init)
-        const dbPath = join(runtime.stateDir, 'runtime.sqlite');
-        try {
-          await access(dbPath, constants.R_OK | constants.W_OK);
-          const version = runtime.store.getSchemaVersion();
-          if (!Number.isInteger(version)) throw new Error('schema version unavailable');
-          schemaVersion = version;
-          checks['sqliteReadWrite'] = true;
-        } catch {
-          // Runtime initialization creates the DB before the HTTP server starts.
-          checks['sqliteReadWrite'] = false;
-          reasons.push('sqlite database is not readable/writable');
-        }
+        await checkStateDirWritable(runtime.stateDir, checks, reasons);
+        const schemaVersion = await checkSqliteReadWrite(runtime, checks, reasons);
 
         const ready = Object.values(checks).every(Boolean);
         if (ready) {
