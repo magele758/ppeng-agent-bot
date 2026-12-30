@@ -192,13 +192,15 @@ export class GracefulShutdownController {
       }
       this.beginDrain(options.reason ?? 'server_shutdown');
       const forced = await this.waitForDrain(server);
+      const remainingSse = this.activeSseCount();
+      const remainingResources = this.activeResourceCount();
       if (forced) this.forceCloseHttp(server);
       await this.forceCloseResources();
       return {
         forced,
         elapsedMs: Date.now() - startedAt,
-        remainingSse: this.activeSseCount(),
-        remainingResources: this.activeResourceCount()
+        remainingSse,
+        remainingResources
       };
     } finally {
       this.finishDrain();
