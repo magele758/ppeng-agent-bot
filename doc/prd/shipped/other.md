@@ -247,6 +247,13 @@ token 估算数字不进入快照。长工具结果收成字节标签，被省�
 5. 同一份 SSE Golden 驱动服务端写出、命令行解析、网页解析，三方严格一致；命令行事件种类覆盖内核定义的全部片段；同一份界面卡片 Golden 校验通过且目录标识一致。
 6. 进程级非交互 CLI 冒烟：无参数 / 帮助 / 未知命令的退出码与用法文本。不依赖外部服务，不引入伪终端。
 
+## daemon-blue-green-phase2a
+单机蓝绿双端口热切流、双实例单活护栏、stopChild 宽限对齐与前端 draining 重连（Phase 2A）
+
+Phase 2A 在不引入外部基础设施的前提下，通过 supervisor 内置轻量本地代理实现单机蓝绿双端口零中断热切流，
+消除双实例短暂共存期的 SQLite 与后台调度冲突，修复 stopChild() 2 秒硬杀缺陷，并让前端 SSE 消费端在收到
+draining 事件时静默平滑重连。
+
 ## daemon-graceful-drain-phase1
 Daemon 优雅摘流、SSE/WS 排空与部署配置加固（Phase 1）
 

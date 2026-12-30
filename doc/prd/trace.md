@@ -2878,6 +2878,19 @@ Bot 页视觉与列表状态
 - `packages/core/test/wire-protocol-golden.test.js`
 - `scripts/test/cli-smoke.test.mjs`
 
+### daemon-blue-green-phase2a
+
+单机蓝绿双端口热切流、双实例单活护栏、stopChild 宽限对齐与前端 draining 重连（Phase 2A）
+
+- `apps/daemon/test/background-activation.test.ts`
+- `apps/web-console/lib/play-stream-draining.test.ts`
+- `apps/web-console/lib/realtime-voice.test.ts`
+- `apps/web-console/lib/sse-draining.test.ts`
+- `apps/web-console/lib/stage-a-sse.test.ts`
+- `packages/core/test/runtime-standby-handover.test.js`
+- `scripts/test/supervisor-blue-green.test.mjs`
+- `scripts/test/supervisor-proxy-unit.test.mjs`
+
 ### daemon-graceful-drain-phase1
 
 Daemon 优雅摘流、SSE/WS 排空与部署配置加固（Phase 1）

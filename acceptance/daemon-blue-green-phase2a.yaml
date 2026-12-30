@@ -1,6 +1,6 @@
 id: daemon-blue-green-phase2a
 title: 单机蓝绿双端口热切流、双实例单活护栏、stopChild 宽限对齐与前端 draining 重连（Phase 2A）
-status: approved
+status: implemented
 notes: |
   assumedApproval: standing-order-2026-10-22
 requirement: |
