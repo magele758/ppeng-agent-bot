@@ -2878,6 +2878,13 @@ Bot 页视觉与列表状态
 - `packages/core/test/wire-protocol-golden.test.js`
 - `scripts/test/cli-smoke.test.mjs`
 
+### daemon-graceful-drain-phase1
+
+Daemon 优雅摘流、SSE/WS 排空与部署配置加固（Phase 1）
+
+- `apps/daemon/test/graceful-shutdown-drain.test.ts`
+- `scripts/test/deploy-manifests-drain.test.mjs`
+
 ### daemon-soak-and-parser-fuzz
 
 会话泄漏浸泡与解析器变异

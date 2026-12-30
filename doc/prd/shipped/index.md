@@ -2,7 +2,7 @@
 
 # 已经开发的功能
 
-已实现 560 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
+已实现 561 条。每条对上一条已经实现的验收规格：名称在下面，用户需求在对应分页。满 4 条的前缀单独成页，其余收在 [other](other.md)。
 
 ## a2ui（1）
 
@@ -427,10 +427,11 @@
 
 - `cross-end-wire-golden` 跨端流式协议与命令行冒烟
 
-## daemon（1）
+## daemon（2）
 
 需求正文见 [other](other.md)。
 
+- `daemon-graceful-drain-phase1` Daemon 优雅摘流、SSE/WS 排空与部署配置加固（Phase 1）
 - `daemon-soak-and-parser-fuzz` 会话泄漏浸泡与解析器变异
 
 ## daydream（3）
