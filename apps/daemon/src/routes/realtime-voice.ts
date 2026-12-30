@@ -32,7 +32,11 @@ import {
 } from '../realtime-voice-bridge.js';
 import type { RouteContext, RouteSpec } from '../routing.js';
 import type { DrainableResource, GracefulShutdownController } from '../graceful-shutdown.js';
-import { RealtimeVoiceWsServer, type RealtimeVoiceWsConnection } from '../realtime-voice-ws.js';
+import {
+  RealtimeVoiceWsDrainingError,
+  RealtimeVoiceWsServer,
+  type RealtimeVoiceWsConnection
+} from '../realtime-voice-ws.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
 
 export const MAX_REALTIME_VOICE_AUDIO_BYTES = 256 * 1024;
@@ -635,6 +639,9 @@ async function issueWsTicketOrThrow(
   try {
     return await wsServer.issueTicket(params);
   } catch (error) {
+    if (error instanceof RealtimeVoiceWsDrainingError) {
+      throw new AppError('SERVICE_UNAVAILABLE', 'daemon is shutting down', 503);
+    }
     if (error instanceof TypeError) throw new ValidationError(error.message);
     throw error;
   }

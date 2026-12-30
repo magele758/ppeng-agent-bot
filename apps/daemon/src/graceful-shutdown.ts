@@ -39,11 +39,16 @@ export interface DrainOptions {
 
 export const DEFAULT_SHUTDOWN_PRE_DRAIN_MS = 0;
 export const DEFAULT_SHUTDOWN_GRACE_MS = 5_000;
+export const MAX_SHUTDOWN_DELAY_MS = 86_400_000;
+
+function sanitizeDelayMs(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number') return fallback;
+  return Number.isSafeInteger(value) && value >= 0 && value <= MAX_SHUTDOWN_DELAY_MS ? value : fallback;
+}
 
 function parseDelayMs(raw: string | undefined, fallback: number): number {
   if (!raw?.trim()) return fallback;
-  const value = Number(raw);
-  return Number.isInteger(value) && value >= 0 ? value : fallback;
+  return sanitizeDelayMs(Number(raw), fallback);
 }
 
 export function shutdownConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GracefulShutdownConfig {
@@ -103,8 +108,8 @@ export class GracefulShutdownController {
 
   constructor(config: Partial<GracefulShutdownConfig> = {}) {
     this.config = {
-      preDrainMs: config.preDrainMs ?? DEFAULT_SHUTDOWN_PRE_DRAIN_MS,
-      drainGraceMs: config.drainGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS
+      preDrainMs: sanitizeDelayMs(config.preDrainMs, DEFAULT_SHUTDOWN_PRE_DRAIN_MS),
+      drainGraceMs: sanitizeDelayMs(config.drainGraceMs, DEFAULT_SHUTDOWN_GRACE_MS)
     };
   }
 

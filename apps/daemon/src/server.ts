@@ -561,14 +561,18 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   log.info(`received ${signal}, starting graceful shutdown`);
 
-  const drain = await shutdownController.drain(server, {
-    reason: `signal:${signal}`,
-    onBeforeClose: () => {
-      clearInterval(schedulerTimer);
-      clearInterval(limiterSweep);
-    }
-  });
-  logDrainSummary(drain);
+  try {
+    const drain = await shutdownController.drain(server, {
+      reason: `signal:${signal}`,
+      onBeforeClose: () => {
+        clearInterval(schedulerTimer);
+        clearInterval(limiterSweep);
+      }
+    });
+    logDrainSummary(drain);
+  } catch (e) {
+    log.error('shutdown drain failed', e);
+  }
 
   try {
     await runtime.destroy();

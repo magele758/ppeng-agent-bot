@@ -439,6 +439,13 @@ class VoiceConnection implements RealtimeVoiceWsConnection {
   }
 }
 
+export class RealtimeVoiceWsDrainingError extends Error {
+  constructor(message = 'WebSocket server is draining') {
+    super(message);
+    this.name = 'RealtimeVoiceWsDrainingError';
+  }
+}
+
 export class RealtimeVoiceWsServer {
   private server?: Server;
   private listening?: Promise<{ port: number }>;
@@ -584,7 +591,7 @@ export class RealtimeVoiceWsServer {
 
   private assertAcceptingTickets(): void {
     if (this.shutdown) throw new Error('WebSocket server destroyed');
-    if (this.draining) throw new Error('WebSocket server is draining');
+    if (this.draining) throw new RealtimeVoiceWsDrainingError();
   }
 
   private notifyDraining(info: { reason?: string; graceMs?: number }): void {

@@ -17,6 +17,7 @@ import { createDaemonApp } from '../dist/app.js';
 import {
   attachShutdownController,
   GracefulShutdownController,
+  MAX_SHUTDOWN_DELAY_MS,
   shutdownConfigFromEnv,
   type GracefulShutdownConfig
 } from '../dist/graceful-shutdown.js';
@@ -152,12 +153,16 @@ test('shutdown configuration reads integer, nonnegative overrides and falls back
     preDrainMs: 0,
     drainGraceMs: 0
   });
-  for (const value of ['', ' ', 'invalid', '-1', '10.5', 'Infinity']) {
+  for (const value of ['', ' ', 'invalid', '-1', '10.5', 'Infinity', '1e30', String(MAX_SHUTDOWN_DELAY_MS + 1)]) {
     assert.deepEqual(shutdownConfigFromEnv({
       RAW_AGENT_SHUTDOWN_PRE_DRAIN_MS: value,
       RAW_AGENT_SHUTDOWN_GRACE_MS: value
     }), defaults, `invalid delay: ${JSON.stringify(value)}`);
   }
+  const sanitized = new GracefulShutdownController({ preDrainMs: -5, drainGraceMs: Number.POSITIVE_INFINITY });
+  assert.deepEqual(sanitized.config, defaults);
+  const capped = new GracefulShutdownController({ preDrainMs: 1e30, drainGraceMs: MAX_SHUTDOWN_DELAY_MS + 1 });
+  assert.deepEqual(capped.config, defaults);
 });
 
 test('[AC:daemon-graceful-drain-phase1#AC-1] readiness immediately sheds traffic while health stays live', {
@@ -352,4 +357,107 @@ test('[AC:daemon-graceful-drain-phase1#AC-4] an idle listener drains immediately
   assert.equal(summary.remainingSse, 0);
   assert.equal(summary.remainingResources, 0);
   assert.ok(summary.elapsedMs < 500, `idle drain took ${summary.elapsedMs} ms`);
+});
+
+test('[AC:daemon-graceful-drain-phase1#AC-3] lazy ownedWsServer drains cleanly and direct wsServer.beginDrain returns 503 on ws-ticket', {
+  timeout: 1800
+}, async t => {
+  let bridge: RealtimeVoiceBridgeManager | undefined;
+  t.after(() => { bridge?.destroy(); });
+  const { request, testRoutes, runtime, shutdown, server } = await startDaemon(t, { drainGraceMs: 3000 });
+  bridge = new RealtimeVoiceBridgeManager(runtime, {
+    webSocketFactory: () => Object.assign(new EventTarget(), {
+      readyState: WebSocket.CONNECTING,
+      send() {},
+      close() {}
+    })
+  });
+  const router = new Router({
+    readBody,
+    policy: buildRoutePolicy({ runtime, owners: runtime.store.resourceOwners() })
+  }).addAll(realtimeVoiceRoutes(runtime, { bridge, shutdownController: shutdown }));
+  const session = runtime.store.createSession({ title: 'Lazy WS drain test', mode: 'chat', agentId: 'general' });
+  const { callId } = bridge.start(session.id, {
+    ...DEFAULT_REALTIME_VOICE_SETTINGS,
+    enabled: true,
+    endpointUrl: 'ws://127.0.0.1:8795/v1/realtime'
+  });
+  const ticketPath = `/api/sessions/${session.id}/realtime-voice/${callId}/ws-ticket`;
+  testRoutes.set(ticketPath, async (req, res) => {
+    assert.ok(await router.dispatch(req, res, new URL(ticketPath, 'http://daemon.local')));
+  });
+  const issued = await request(ticketPath, { method: 'POST' });
+  assert.equal(issued.status, 201);
+  const { wsUrl } = await issued.json();
+  const socket = await openVoiceSocket(t, wsUrl);
+  assert.equal(shutdown.activeResourceCount(), 1);
+  const drainedEvent = new Promise<Record<string, unknown>>((resolve, reject) => {
+    t.signal.addEventListener('abort', () => reject(new Error('timed out waiting for draining event')), { once: true });
+    socket.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string') return;
+      const parsed = JSON.parse(event.data) as Record<string, unknown>;
+      if (parsed.type === 'draining') resolve(parsed);
+    });
+  });
+  const draining = shutdown.drain(server, { reason: 'lazy-drain' });
+  void draining.catch(() => {});
+  const notice = await drainedEvent;
+  assert.equal(notice.type, 'draining');
+  assert.equal(notice.reason, 'lazy-drain');
+  const closed = once(socket, 'close', { signal: t.signal });
+  socket.close(1000, 'Done');
+  await closed;
+  const summary = await draining;
+  assert.equal(summary.forced, false);
+  assert.equal(summary.remainingResources, 0);
+  assert.ok(summary.elapsedMs < 1500, `lazy WS drain took ${summary.elapsedMs} ms`);
+
+  // Also verify direct wsServer.beginDrain() maps RealtimeVoiceWsDrainingError to HTTP 503.
+  const directWs = new RealtimeVoiceWsServer();
+  t.after(() => directWs.destroy());
+  await directWs.ensureListening('127.0.0.1', 0);
+  directWs.beginDrain({ reason: 'direct-drain', graceMs: 100 });
+  const { request: directReq, testRoutes: directRoutes, runtime: directRuntime } = await startDaemon(t, { drainGraceMs: 500 });
+  const s2 = directRuntime.store.createSession({ title: 'Direct draining ws-ticket', mode: 'chat', agentId: 'general' });
+  const directBridge = new RealtimeVoiceBridgeManager(directRuntime, {
+    webSocketFactory: () => Object.assign(new EventTarget(), { readyState: WebSocket.CONNECTING, send() {}, close() {} })
+  });
+  t.after(() => directBridge.destroy());
+  const { callId: c2 } = directBridge.start(s2.id, {
+    ...DEFAULT_REALTIME_VOICE_SETTINGS,
+    enabled: true,
+    endpointUrl: 'ws://127.0.0.1:8795/v1/realtime'
+  });
+  const directRouteRouter = new Router({
+    readBody,
+    policy: buildRoutePolicy({ runtime: directRuntime, owners: directRuntime.store.resourceOwners() })
+  }).addAll(realtimeVoiceRoutes(directRuntime, { bridge: directBridge, wsServer: directWs }));
+  const p2 = `/api/sessions/${s2.id}/realtime-voice/${c2}/ws-ticket`;
+  directRoutes.set(p2, async (req, res) => {
+    assert.ok(await directRouteRouter.dispatch(req, res, new URL(p2, 'http://daemon.local')));
+  });
+  const raced = await directReq(p2, { method: 'POST' });
+  assert.equal(raced.status, 503);
+});
+
+test('[AC:daemon-graceful-drain-phase1#AC-4] in-flight non-SSE keep-alive HTTP request completes and reaps socket early', {
+  timeout: 1800
+}, async t => {
+  const { request, testRoutes, shutdown, server } = await startDaemon(t, { drainGraceMs: 3000 });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  testRoutes.set('/test/slow-json', async (_req, res) => {
+    entered.resolve();
+    await release.promise;
+    json(res, 200, { ok: true });
+  });
+  const inFlight = request('/test/slow-json', { headers: { connection: 'keep-alive' } });
+  await entered.promise;
+  const draining = shutdown.drain(server);
+  release.resolve();
+  const [res, summary] = await Promise.all([inFlight, draining]);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(summary.forced, false);
+  assert.ok(summary.elapsedMs < 1500, `keep-alive HTTP drain took ${summary.elapsedMs} ms`);
 });
