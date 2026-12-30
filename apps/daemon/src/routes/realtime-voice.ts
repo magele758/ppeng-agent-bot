@@ -31,7 +31,12 @@ import {
   type WebSocketFactory
 } from '../realtime-voice-bridge.js';
 import type { RouteContext, RouteSpec } from '../routing.js';
-import { RealtimeVoiceWsServer, type RealtimeVoiceWsConnection } from '../realtime-voice-ws.js';
+import type { DrainableResource, GracefulShutdownController } from '../graceful-shutdown.js';
+import {
+  RealtimeVoiceWsDrainingError,
+  RealtimeVoiceWsServer,
+  type RealtimeVoiceWsConnection
+} from '../realtime-voice-ws.js';
 import { wrapSessionIdRoutes } from '../session-guard.js';
 
 export const MAX_REALTIME_VOICE_AUDIO_BYTES = 256 * 1024;
@@ -60,6 +65,8 @@ export interface RealtimeVoiceRoutesOptions {
   enableWsServer?: boolean;
   /** Injected servers own their onConnection callback; otherwise route wiring is installed. */
   wsServer?: RealtimeVoiceWsServer;
+  /** Optional daemon shutdown coordinator for graceful WS/bridge draining instead of abrupt SIGTERM teardown. */
+  shutdownController?: GracefulShutdownController;
 }
 
 const activeBridgeRefs = new Set<WeakRef<RealtimeVoiceBridgeManager>>();
@@ -128,6 +135,91 @@ function registerBridgeShutdown(bridge: RealtimeVoiceBridgeManager): void {
     bridgeCleanupRegistry.register(bridge, ref, bridge);
   }
   attachSignalCleanup();
+}
+
+function registerWsUnlessGraceful(
+  server: RealtimeVoiceWsServer,
+  controller: GracefulShutdownController | undefined
+): void {
+  if (controller) return;
+  registerWsServerShutdown(server);
+}
+
+function currentRealtimeVoiceWsServer(
+  injected: RealtimeVoiceWsServer | undefined,
+  owned: RealtimeVoiceWsServer | undefined
+): RealtimeVoiceWsServer | undefined {
+  return injected ?? owned;
+}
+
+async function destroyWsServerIfPresent(server: RealtimeVoiceWsServer | undefined): Promise<void> {
+  if (!server) return;
+  await server.destroy();
+}
+
+function realtimeVoiceActiveCount(getWsServer: () => RealtimeVoiceWsServer | undefined): number {
+  return getWsServer()?.activeConnectionCount() ?? 0;
+}
+
+function beginRealtimeVoiceDrain(
+  getWsServer: () => RealtimeVoiceWsServer | undefined,
+  info: { reason: string; graceMs: number }
+): void {
+  getWsServer()?.beginDrain(info);
+}
+
+function onRealtimeVoiceCountChange(
+  getWsServer: () => RealtimeVoiceWsServer | undefined,
+  listener: () => void
+): () => void {
+  return getWsServer()?.onConnectionCountChange(listener) ?? (() => undefined);
+}
+
+function realtimeVoiceDrainResource(
+  bridge: RealtimeVoiceBridgeManager,
+  getWsServer: () => RealtimeVoiceWsServer | undefined
+): DrainableResource {
+  return {
+    name: 'realtime-voice',
+    activeCount: () => realtimeVoiceActiveCount(getWsServer),
+    beginDrain: (info) => beginRealtimeVoiceDrain(getWsServer, info),
+    onCountChange: (listener) => onRealtimeVoiceCountChange(getWsServer, listener),
+    forceClose: async () => {
+      await destroyWsServerIfPresent(getWsServer());
+      bridge.destroy();
+    }
+  };
+}
+
+function registerLegacyRealtimeVoiceShutdown(
+  bridge: RealtimeVoiceBridgeManager,
+  wsServer: RealtimeVoiceWsServer | undefined
+): void {
+  registerBridgeShutdown(bridge);
+  if (!wsServer) return;
+  registerWsServerShutdown(wsServer);
+}
+
+function attachRealtimeVoiceLifecycle(
+  bridge: RealtimeVoiceBridgeManager,
+  options: RealtimeVoiceRoutesOptions,
+  getWsServer: () => RealtimeVoiceWsServer | undefined
+): void {
+  const controller = options.shutdownController;
+  if (controller) {
+    controller.registerResource(realtimeVoiceDrainResource(bridge, getWsServer));
+    return;
+  }
+  registerLegacyRealtimeVoiceShutdown(bridge, options.wsServer);
+}
+
+function rejectWsTicketIfShuttingDown(
+  controller: GracefulShutdownController | undefined,
+  response: RouteContext['response']
+): boolean {
+  if (!controller?.isShuttingDown()) return false;
+  json(response, 503, { error: 'daemon is shutting down' });
+  return true;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -547,6 +639,9 @@ async function issueWsTicketOrThrow(
   try {
     return await wsServer.issueTicket(params);
   } catch (error) {
+    if (error instanceof RealtimeVoiceWsDrainingError) {
+      throw new AppError('SERVICE_UNAVAILABLE', 'daemon is shutting down', 503);
+    }
     if (error instanceof TypeError) throw new ValidationError(error.message);
     throw error;
   }
@@ -678,13 +773,13 @@ export function realtimeVoiceRoutes(
   let ownedWsServer: RealtimeVoiceWsServer | undefined;
   const resolveWsServer = (): RealtimeVoiceWsServer => {
     if (options.wsServer) {
-      registerWsServerShutdown(options.wsServer);
+      registerWsUnlessGraceful(options.wsServer, options.shutdownController);
       return options.wsServer;
     }
     if (!ownedWsServer) {
       const created = new RealtimeVoiceWsServer({ onConnection: handleWsConnection });
       ownedWsServer = created;
-      registerWsServerShutdown(created);
+      registerWsUnlessGraceful(created, options.shutdownController);
       bridge.onDestroy(() => {
         if (ownedWsServer === created) ownedWsServer = undefined;
         void created.destroy();
@@ -692,8 +787,7 @@ export function realtimeVoiceRoutes(
     }
     return ownedWsServer;
   };
-  registerBridgeShutdown(bridge);
-  if (options.wsServer) registerWsServerShutdown(options.wsServer);
+  attachRealtimeVoiceLifecycle(bridge, options, () => currentRealtimeVoiceWsServer(options.wsServer, ownedWsServer));
 
   const globalRoutes: RouteSpec[] = [
     {
@@ -747,6 +841,7 @@ export function realtimeVoiceRoutes(
         const sessionId = requireParam('id');
         const callId = requireParam('callId');
         if (!bridge.hasCall(sessionId, callId)) throw new NotFoundError('Realtime voice call', callId);
+        if (rejectWsTicketIfShuttingDown(options.shutdownController, response)) return;
         response.setHeader('cache-control', 'no-store');
         const wsEnabled = options.enableWsServer
           ?? resolveRealtimeVoiceAgentOptions(readRealtimeVoiceSettings(runtime.store)).enableWsTransport;

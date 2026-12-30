@@ -34,6 +34,12 @@ import {
   rejectRateLimited
 } from './rate-limit.js';
 import { createDaemonApp } from './app.js';
+import {
+  attachShutdownController,
+  GracefulShutdownController,
+  shutdownConfigFromEnv,
+  type DrainSummary
+} from './graceful-shutdown.js';
 import { isExpensiveEndpoint } from './expensive-endpoint.js';
 import { markListenReady, timeBootPhase } from './boot-timeline.js';
 import { hasPersistedLoopSettings, readLoopSettings, writeLoopSettings } from './loop-settings.js';
@@ -353,6 +359,8 @@ async function serveStatic(pathname: string, response: ServerResponse<IncomingMe
   }
 }
 
+const shutdownController = new GracefulShutdownController(shutdownConfigFromEnv(env));
+
 const app = createDaemonApp({
   runtime,
   authStore,
@@ -364,6 +372,7 @@ const app = createDaemonApp({
   readBody,
   readBodyLimit,
   applyCors,
+  shutdownController,
   gateway: () => gatewayCtx ?? undefined,
   admit: (request, response, url) => {
     // Isolated harnesses fire many POSTs in <1s; the 1/s burst-10 bucket is for real daemons.
@@ -400,6 +409,7 @@ const server = createServer(async (request, response) => {
   }
 });
 
+attachShutdownController(server, shutdownController);
 server.requestTimeout = 0;
 server.headersTimeout = 60_000;
 
@@ -526,12 +536,21 @@ async function schedulerTick(): Promise<void> {
   await tickBody();
 }
 
+function logDrainSummary(drain: DrainSummary): void {
+  const msg =
+    `shutdown drain complete: forced=${drain.forced} elapsedMs=${drain.elapsedMs}` +
+    ` remainingSse=${drain.remainingSse} remainingResources=${drain.remainingResources}`;
+  if (drain.forced) log.warn(msg);
+  else log.info(msg);
+}
+
 /**
  * Graceful shutdown:
- *   - stop the scheduler tick so SQLite isn't accessed during teardown,
- *   - close the HTTP server so in-flight requests finish (with a hard 5s cap),
+ *   - flip /api/readiness to 503 and drain active HTTP/SSE/WS connections via shutdownController,
+ *   - stop the scheduler and rate-limiter timers via onBeforeClose so SQLite isn't accessed during teardown,
  *   - call runtime.destroy() to abort sandbox jobs + tear down MCP stdio,
- *   - then exit. Repeated signals force-exit to recover from a stuck close.
+ *   - shut down storage context and Redis lock client, then exit.
+ *   Repeated signals force-exit to recover from a stuck close.
  */
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
@@ -541,25 +560,19 @@ async function shutdown(signal: string): Promise<void> {
   }
   shuttingDown = true;
   log.info(`received ${signal}, starting graceful shutdown`);
-  clearInterval(schedulerTimer);
-  clearInterval(limiterSweep);
 
-  // Give in-flight requests 5s to finish; after that, force-close every socket
-  // (SSE streams would otherwise keep the server open indefinitely).
-  await new Promise<void>((resolve) => {
-    const deadline = setTimeout(() => {
-      log.warn('shutdown: server.close timeout (5s), forcing closeAllConnections');
-      // Node ≥18.2 — terminates every tracked socket immediately.
-      if (typeof (server as any).closeAllConnections === 'function') {
-        (server as any).closeAllConnections();
+  try {
+    const drain = await shutdownController.drain(server, {
+      reason: `signal:${signal}`,
+      onBeforeClose: () => {
+        clearInterval(schedulerTimer);
+        clearInterval(limiterSweep);
       }
-      resolve();
-    }, 5_000);
-    server.close(() => {
-      clearTimeout(deadline);
-      resolve();
     });
-  });
+    logDrainSummary(drain);
+  } catch (e) {
+    log.error('shutdown drain failed', e);
+  }
 
   try {
     await runtime.destroy();

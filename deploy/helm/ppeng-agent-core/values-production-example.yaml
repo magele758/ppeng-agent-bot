@@ -1,7 +1,14 @@
 # Example: multi-replica daemon + bundled PG/Redis/MinIO.
 # helm upgrade -i ppeng ./chart -f values.yaml -f values-production-example.yaml
+# NOTE: sessions still live in SQLite under RAW_AGENT_STATE_DIR (a per-pod emptyDir when
+# `persistence.enabled: false`). Multi-replica setups below therefore need session affinity
+# (sticky routing) until sessions are migrated to PG (Phase 2); do not assume a session is
+# visible from every replica.
 daemon:
   replicaCount: 3
+  # Graceful drain: preStop sleep + RAW_AGENT_SHUTDOWN_GRACE_MS (chart default 25000) must fit.
+  terminationGracePeriodSeconds: 45
+  preStopSleepSeconds: 5
   localCacheSizeLimit: "20Gi"
   autoscaling:
     enabled: true

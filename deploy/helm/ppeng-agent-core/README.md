@@ -21,3 +21,10 @@ Daemon reads `DATABASE_URL`, `REDIS_URL`, and `RAW_AGENT_S3_*` from `*-runtime-e
 - Manage chart values in Git; inject secrets via your cluster secret store (SealedSecrets, External Secrets, etc.) rather than committing `runtime-secret` passwords.
 - Schedule Postgres backups (logical `pg_dump` or operator); MinIO volume snapshots; Redis is cache-only by default.
 - See `values-production-example.yaml` for a stricter starting overlay.
+
+## Graceful drain & rollout strategy
+
+- Daemon readiness (`GET /api/readiness`) returns `503 { ready: false, draining: true, shuttingDown: true }` as soon as graceful shutdown starts; `GET /api/health` stays `200` (liveness). The chart defaults give a drain budget of `daemon.terminationGracePeriodSeconds: 45` = `daemon.preStopSleepSeconds: 5` + `RAW_AGENT_SHUTDOWN_GRACE_MS: "25000"` + headroom.
+- `daemon.strategy` is auto-selected when left empty: `Recreate` if `persistence.enabled` with `accessMode: ReadWriteOnce` (a RollingUpdate surge pod would hit Multi-Attach on the RWO PVC and would open the same SQLite files concurrently), otherwise `RollingUpdate` with `maxUnavailable: 0`, `maxSurge: 1`. Set `daemon.strategy` explicitly to override.
+- Sessions still reside in SQLite (a per-pod `emptyDir` when `persistence.enabled: false`). Multi-replica cloud setups therefore need session affinity until PG session migration (Phase 2).
+- Probe timings are tunable via `daemon.livenessProbe` / `daemon.readinessProbe`; set `daemon.preStopSleepSeconds: 0` to drop the preStop hook.

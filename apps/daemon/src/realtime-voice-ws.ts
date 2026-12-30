@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 import type { RealtimeVoiceAudioFormat, RealtimeVoiceSseEvent, RealtimeVoiceWsTicket } from '@ppeng/agent-core';
+import type { DrainableResource } from './graceful-shutdown.js';
 
 const WS_PATH = '/ws/realtime-voice';
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -53,7 +54,8 @@ export type RealtimeVoiceWsServerEvent =
       responseId: string;
       itemId: string;
       format: RealtimeVoiceAudioFormat;
-    };
+    }
+  | { type: 'draining'; callId: string; reason: string; graceMs: number };
 
 export interface RealtimeVoiceWsTicketParams {
   callId: string;
@@ -194,9 +196,29 @@ function ticketExpiry(params: RealtimeVoiceWsTicketParams): number {
   return Date.now() + ttlMs;
 }
 
-function rejectUpgrade(socket: Socket, status: 401 | 403): void {
-  const reason = status === 401 ? 'Unauthorized' : 'Forbidden';
+const UPGRADE_REJECT_REASONS: Record<401 | 403 | 503, string> = {
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  503: 'Service Unavailable'
+};
+
+function rejectUpgrade(socket: Socket, status: 401 | 403 | 503): void {
+  const reason = UPGRADE_REJECT_REASONS[status];
   socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+}
+
+function drainNotice(callId: string, info: { reason?: string; graceMs?: number }): RealtimeVoiceWsServerEvent {
+  return {
+    type: 'draining',
+    callId,
+    reason: info.reason ?? 'server_shutdown',
+    graceMs: info.graceMs ?? 0
+  };
+}
+
+function upgradePathAndQuery(url: string | undefined): { path: string; query?: string } {
+  const [path, query] = (url ?? '').split('?', 2);
+  return { path: path ?? '', query };
 }
 
 function validCloseCode(code: number): boolean {
@@ -417,12 +439,21 @@ class VoiceConnection implements RealtimeVoiceWsConnection {
   }
 }
 
+export class RealtimeVoiceWsDrainingError extends Error {
+  constructor(message = 'WebSocket server is draining') {
+    super(message);
+    this.name = 'RealtimeVoiceWsDrainingError';
+  }
+}
+
 export class RealtimeVoiceWsServer {
   private server?: Server;
   private listening?: Promise<{ port: number }>;
   private shutdown?: Promise<void>;
   private readonly tickets = new Map<string, TicketState>();
   private readonly connections = new Set<VoiceConnection>();
+  private draining = false;
+  private readonly countListeners = new Set<() => void>();
   private expiryTimer?: NodeJS.Timeout;
 
   constructor(private readonly options: RealtimeVoiceWsServerOptions = {}) {}
@@ -451,11 +482,45 @@ export class RealtimeVoiceWsServer {
     return { port: address.port };
   }
 
+  activeConnectionCount(): number {
+    return this.connections.size;
+  }
+
+  isDraining(): boolean {
+    return this.draining;
+  }
+
+  onConnectionCountChange(listener: () => void): () => void {
+    this.countListeners.add(listener);
+    return () => {
+      this.countListeners.delete(listener);
+    };
+  }
+
+  beginDrain(info: { reason?: string; graceMs?: number } = {}): void {
+    this.draining = true;
+    this.tickets.clear();
+    this.notifyDraining(info);
+  }
+
+  asDrainableResource(onForceClose?: () => void | Promise<void>): DrainableResource {
+    return {
+      name: 'realtime-voice-ws',
+      activeCount: () => this.activeConnectionCount(),
+      beginDrain: (info) => this.beginDrain(info),
+      onCountChange: (listener) => this.onConnectionCountChange(listener),
+      forceClose: async () => {
+        await this.destroy();
+        await onForceClose?.();
+      }
+    };
+  }
+
   async issueTicket(params: RealtimeVoiceWsTicketParams): Promise<RealtimeVoiceWsTicket> {
     if (!params.callId || !params.sessionId) throw new TypeError('callId and sessionId are required');
     const allowedOrigin = ticketAllowedOrigin(params);
     const { port } = await this.ensureListening();
-    if (this.shutdown) throw new Error('WebSocket server destroyed');
+    this.assertAcceptingTickets();
     const url = ticketUrl(params, port);
     const ticket = randomBytes(32).toString('hex');
     const expiresAt = ticketExpiry(params);
@@ -485,8 +550,8 @@ export class RealtimeVoiceWsServer {
     if (!server) return;
     await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
-      server.closeAllConnections();
       for (const connection of this.connections) connection.close(1001, 'Server shutting down');
+      server.closeAllConnections();
     });
     this.server = undefined;
     this.listening = undefined;
@@ -499,9 +564,60 @@ export class RealtimeVoiceWsServer {
 
   private upgrade(request: IncomingMessage, socket: Socket, head: Buffer): void {
     socket.on('error', () => socket.destroy());
-    const [path, query] = (request.url ?? '').split('?', 2);
-    if (this.shutdown || path !== WS_PATH || request.method !== 'GET') { rejectUpgrade(socket, 401); return; }
+    if (this.rejectUpgradeIfClosed(request, socket)) return;
+    const { query } = upgradePathAndQuery(request.url);
     this.authenticateUpgrade(request, socket, head, query);
+  }
+
+  private rejectUpgradeIfClosed(request: IncomingMessage, socket: Socket): boolean {
+    if (this.draining) {
+      rejectUpgrade(socket, 503);
+      return true;
+    }
+    return this.rejectUpgradeIfInvalid(request, socket);
+  }
+
+  private rejectUpgradeIfInvalid(request: IncomingMessage, socket: Socket): boolean {
+    if (!this.isInvalidUpgrade(request)) return false;
+    rejectUpgrade(socket, 401);
+    return true;
+  }
+
+  private isInvalidUpgrade(request: IncomingMessage): boolean {
+    if (this.shutdown) return true;
+    const { path } = upgradePathAndQuery(request.url);
+    return path !== WS_PATH || request.method !== 'GET';
+  }
+
+  private assertAcceptingTickets(): void {
+    if (this.shutdown) throw new Error('WebSocket server destroyed');
+    if (this.draining) throw new RealtimeVoiceWsDrainingError();
+  }
+
+  private notifyDraining(info: { reason?: string; graceMs?: number }): void {
+    for (const connection of this.connections) this.sendDrainingNotice(connection, info);
+  }
+
+  private sendDrainingNotice(connection: VoiceConnection, info: { reason?: string; graceMs?: number }): void {
+    try {
+      connection.sendEvent(drainNotice(connection.callId, info));
+    } catch {
+      /* One connection cannot block drain notices for the rest. */
+    }
+  }
+
+  private addConnection(connection: VoiceConnection): void {
+    this.connections.add(connection);
+    this.notifyConnectionCountChange();
+  }
+
+  private removeConnection(connection: VoiceConnection): void {
+    if (!this.connections.delete(connection)) return;
+    this.notifyConnectionCountChange();
+  }
+
+  private notifyConnectionCountChange(): void {
+    for (const listener of [...this.countListeners]) listener();
   }
 
   private authenticateUpgrade(request: IncomingMessage, socket: Socket, head: Buffer, query?: string): void {
@@ -536,8 +652,8 @@ export class RealtimeVoiceWsServer {
     socket.setNoDelay();
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const connection = new VoiceConnection(socket, state.callId, state.sessionId, state.userId);
-    this.connections.add(connection);
-    connection.onClose(() => this.connections.delete(connection));
+    this.addConnection(connection);
+    connection.onClose(() => this.removeConnection(connection));
     try {
       this.options.onConnection?.(connection);
       connection.consume(head);

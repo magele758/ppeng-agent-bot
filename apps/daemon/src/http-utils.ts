@@ -1,5 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+const sseServerTrackers = new WeakMap<object, (response: ServerResponse<IncomingMessage>) => void>();
+
+/** Register a per-HTTP-server hook invoked whenever `sseInit()` opens a stream. */
+export function registerSseServerTracker(
+  server: object,
+  track: (response: ServerResponse<IncomingMessage>) => void
+): void {
+  sseServerTrackers.set(server, track);
+}
+
 export function json(response: ServerResponse<IncomingMessage>, status: number, body: unknown): void {
   response.statusCode = status;
   response.setHeader('content-type', 'application/json; charset=utf-8');
@@ -43,6 +53,8 @@ export function sseInit(response: ServerResponse<IncomingMessage>): void {
   response.setHeader('connection', 'keep-alive');
   response.setHeader('X-Accel-Buffering', 'no');
   response.flushHeaders?.();
+  const server = (response.socket as { server?: object } | null)?.server;
+  if (server) sseServerTrackers.get(server)?.(response);
 }
 
 function isSessionSseEvent(event: string): boolean {

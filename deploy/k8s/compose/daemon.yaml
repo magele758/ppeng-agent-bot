@@ -7,6 +7,10 @@ metadata:
     app.kubernetes.io/component: daemon
     app.kubernetes.io/part-of: ppeng-agent-core
 spec:
+  # Single writer only: SQLite in /data/state allows exactly one daemon process, and the
+  # `agent-state` PVC is ReadWriteOnce (attachable to one node at a time).
+  # Keep replicas: 1 and strategy Recreate. NEVER use RollingUpdate on an RWO PVC: the surge
+  # pod would either hit a Multi-Attach error or open the same SQLite files concurrently.
   replicas: 1
   strategy:
     type: Recreate
@@ -21,6 +25,8 @@ spec:
         app.kubernetes.io/component: daemon
         app.kubernetes.io/part-of: ppeng-agent-core
     spec:
+      # Must exceed preStop sleep (5s) + RAW_AGENT_SHUTDOWN_GRACE_MS (25s) with headroom.
+      terminationGracePeriodSeconds: 45
       containers:
         - name: daemon
           image: ghcr.io/magele758/ppeng-agent-core/daemon:nightly
@@ -38,22 +44,35 @@ spec:
               value: "37070"
             - name: RAW_AGENT_SELF_HEAL_AUTO_START
               value: "0"
+            - name: RAW_AGENT_SHUTDOWN_GRACE_MS
+              value: "25000"
           envFrom:
             - secretRef:
                 name: ppeng-runtime
                 optional: true
+          lifecycle:
+            preStop:
+              exec:
+                # Alpine base image: /bin/sh is available. Lets endpoints/kube-proxy catch up
+                # before SIGTERM starts the daemon's graceful drain.
+                command: ["/bin/sh", "-c", "sleep 5"]
           livenessProbe:
             httpGet:
               path: /api/health
               port: http
             initialDelaySeconds: 15
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /api/readiness
               port: http
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+            successThreshold: 1
           volumeMounts:
             - name: agent-state
               mountPath: /data/state
