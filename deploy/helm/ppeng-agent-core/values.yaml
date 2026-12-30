@@ -33,6 +33,25 @@ daemon:
   host: "0.0.0.0"
   localCacheDir: /cache
   localCacheSizeLimit: ""
+  # Deployment strategy. Leave empty ({}) for auto-selection: `Recreate` when
+  # persistence.enabled with a ReadWriteOnce PVC (prevents Multi-Attach deadlocks and
+  # concurrent SQLite writers), otherwise `RollingUpdate` with maxUnavailable: 0, maxSurge: 1.
+  strategy: {}
+  # Must exceed preStopSleepSeconds + RAW_AGENT_SHUTDOWN_GRACE_MS (25s) with headroom.
+  terminationGracePeriodSeconds: 45
+  # preStop `sleep N` before SIGTERM reaches the daemon (0 disables the hook).
+  preStopSleepSeconds: 5
+  livenessProbe:
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 2
+    successThreshold: 1
   autoscaling:
     enabled: false
     minReplicas: 1
@@ -46,6 +65,7 @@ daemon:
     RAW_AGENT_STATE_DIR: /data/state
     RAW_AGENT_DAEMON_HOST: "0.0.0.0"
     RAW_AGENT_DAEMON_PORT: "37070"
+    RAW_AGENT_SHUTDOWN_GRACE_MS: "25000"
     RAW_AGENT_TIERED_CACHE_DIR: /cache/tiered
     RAW_AGENT_S3_PREFIX: skills/
     RAW_AGENT_S3_REGION: us-east-1

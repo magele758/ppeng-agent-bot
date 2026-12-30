@@ -98,5 +98,19 @@ helm uninstall ppeng
 
 ## 健康检查端点
 
-- `GET /api/health` — 轻量存活检查，返回 `{ ok: true }`
-- `GET /api/readiness` — 就绪检查，验证 stateDir 可写 + SQLite 可访问，返回 `{ ready: true, checks: {...} }` 或 400
+- `GET /api/health` — 轻量存活检查，返回 `{ ok: true }`；优雅退出（drain）期间仍返回 `200`，用作 liveness。
+- `GET /api/readiness` — 就绪检查：
+  - `200 { ready: true, checks: {...} }`：stateDir 可写且 SQLite 可访问；
+  - `400`：stateDir / SQLite 不可用；
+  - `503 { ready: false, draining: true, shuttingDown: true }`：优雅退出一开始就立即返回，让 Service 摘流。
+
+### 优雅退出与 K8s 滚动
+
+| 变量 | 说明 | 默认 |
+|------|------|------|
+| `RAW_AGENT_SHUTDOWN_GRACE_MS` | 收到 SIGTERM 后等待在途 SSE/WS/请求 drain 的最长时间 | `5000`（K8s / Helm 清单设为 `25000`） |
+| `RAW_AGENT_SHUTDOWN_PRE_DRAIN_MS` | readiness 变 503 后、开始关闭连接前的额外等待 | `0` |
+
+- K8s 清单（`deploy/k8s/compose/daemon.yaml`、Helm chart）设置 `terminationGracePeriodSeconds: 45`，并配 `preStop: sleep 5`（Alpine 基础镜像，`/bin/sh -c "sleep 5"`），45s ≥ 5s preStop + 25s drain + 余量。
+- daemon 使用 `ReadWriteOnce` PVC（`agent-state`）且 SQLite 为单写者，因此 Deployment 保持 `replicas: 1` + `strategy: Recreate`；**不要**在 RWO PVC 上使用 RollingUpdate（Multi-Attach 死锁 / 多进程并发写 SQLite）。Helm 在 `daemon.strategy` 为空时：`persistence.enabled` 且 `ReadWriteOnce` → `Recreate`，否则 `RollingUpdate`（`maxUnavailable: 0`、`maxSurge: 1`）。
+- readinessProbe：`/api/readiness`，`periodSeconds: 5`、`failureThreshold: 2`；livenessProbe：`/api/health`。

@@ -8,6 +8,19 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   replicas: {{ .Values.daemon.replicaCount }}
+  {{- if .Values.daemon.strategy }}
+  strategy:
+    {{- toYaml .Values.daemon.strategy | nindent 4 }}
+  {{- else if and .Values.persistence.enabled (eq .Values.persistence.accessMode "ReadWriteOnce") }}
+  strategy:
+    type: Recreate
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ .Chart.Name }}
@@ -20,6 +33,7 @@ spec:
         app.kubernetes.io/component: daemon
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
+      terminationGracePeriodSeconds: {{ .Values.daemon.terminationGracePeriodSeconds | default 45 }}
       containers:
         - name: daemon
           image: "{{ .Values.image.daemon.repository }}{{ if .Values.image.daemon.digest }}@{{ .Values.image.daemon.digest }}{{ else }}:{{ .Values.image.daemon.tag }}{{ end }}"
@@ -41,18 +55,31 @@ spec:
             - secretRef:
                 name: {{ include "ppeng-agent-core.fullname" . }}-secret
                 optional: true
+          {{- if gt (int (.Values.daemon.preStopSleepSeconds | default 5)) 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep {{ .Values.daemon.preStopSleepSeconds | default 5 }}"]
+          {{- end }}
+          {{- $live := .Values.daemon.livenessProbe | default dict }}
+          {{- $ready := .Values.daemon.readinessProbe | default dict }}
           livenessProbe:
             httpGet:
               path: /api/health
               port: http
-            initialDelaySeconds: 15
-            periodSeconds: 10
+            initialDelaySeconds: {{ $live.initialDelaySeconds | default 15 }}
+            periodSeconds: {{ $live.periodSeconds | default 10 }}
+            timeoutSeconds: {{ $live.timeoutSeconds | default 3 }}
+            failureThreshold: {{ $live.failureThreshold | default 3 }}
           readinessProbe:
             httpGet:
               path: /api/readiness
               port: http
-            initialDelaySeconds: 5
-            periodSeconds: 10
+            initialDelaySeconds: {{ $ready.initialDelaySeconds | default 5 }}
+            periodSeconds: {{ $ready.periodSeconds | default 5 }}
+            timeoutSeconds: {{ $ready.timeoutSeconds | default 3 }}
+            failureThreshold: {{ $ready.failureThreshold | default 2 }}
+            successThreshold: {{ $ready.successThreshold | default 1 }}
           volumeMounts:
             - name: agent-state
               mountPath: /data/state
