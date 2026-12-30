@@ -115,6 +115,8 @@ export interface DaemonAppDeps {
   shutdownController?: GracefulShutdownController;
   /** Optional override for readiness shutdown check (defaults to shutdownController.isShuttingDown). */
   isShuttingDown?: () => boolean;
+  /** Optional background-task status. A standby daemon can still serve HTTP. */
+  isBackgroundTasksActive?: () => boolean;
 }
 
 export function withAgentsEtag(routes: RouteSpec[], runtime: Pick<RawAgentRuntime, 'ensureBuiltinAgentsSynced' | 'listAgents'>): RouteSpec[] {
@@ -144,7 +146,12 @@ export function buildDaemonRouter(deps: DaemonAppDeps): Router {
     .add(magpieCacheRoute(runtime.stateDir, deps.env))
     .addAll(
       withAgentsEtag(
-        miscRoutes(runtime, { pkgName: deps.pkgName, pkgVersion: deps.pkgVersion, isShuttingDown }),
+        miscRoutes(runtime, {
+          pkgName: deps.pkgName,
+          pkgVersion: deps.pkgVersion,
+          isShuttingDown,
+          isBackgroundTasksActive: deps.isBackgroundTasksActive
+        }),
         runtime
       )
     )

@@ -35,6 +35,11 @@ import {
 } from './rate-limit.js';
 import { createDaemonApp } from './app.js';
 import {
+  BackgroundTaskCoordinator,
+  parseDeferBackgroundTasks,
+  resolveBackgroundActivationFallbackMs
+} from './background-activation.js';
+import {
   attachShutdownController,
   GracefulShutdownController,
   shutdownConfigFromEnv,
@@ -127,6 +132,7 @@ if (e2eIsolate) {
 
 const repoRoot = cwd();
 const stateDir = env.RAW_AGENT_STATE_DIR ?? join(repoRoot, '.agent-state');
+const deferBackgroundTasks = parseDeferBackgroundTasks(env);
 const host = env.RAW_AGENT_DAEMON_HOST ?? '127.0.0.1';
 const port = Number(env.RAW_AGENT_DAEMON_PORT ?? 37070);
 const readBodyLimit = Number(env.RAW_AGENT_MAX_BODY_BYTES ?? 2_000_000);
@@ -186,6 +192,7 @@ const runtime = await timeBootPhase('runtime_construct', () => new RawAgentRunti
   repoRoot,
   stateDir,
   updateValidation: desktopValidation,
+  deferBackgroundTasks,
   domainBundles: installedDomainBundles(),
   eventBufferRepository: storageCtx.eventBuffer,
   cloudSkillsLoader: storageCtx.cloudSkillsLoader,
@@ -197,16 +204,10 @@ const loopOn = runtime.store.transaction(() => hasPersistedLoopSettings(runtime.
   : writeLoopSettings(runtime.store, {}));
 log.info(`loop kernel=${loopOn.kernelVariant} assembly=${loopOn.assemblyPreset}`);
 
-const gatewayCtx = await timeBootPhase('gateway_context', () =>
-  desktopValidation ? undefined : createGatewayContext(runtime, repoRoot, stateDir)
+// Creating the gateway context recovers outbound drafts. Standby must wait for ownership.
+let gatewayCtx = await timeBootPhase('gateway_context', () =>
+  desktopValidation || deferBackgroundTasks ? undefined : createGatewayContext(runtime, repoRoot, stateDir)
 );
-if (!desktopValidation) {
-  startDeliveryFlushTicker(runtime, repoRoot, (e) => log.error('delivery quiet-hours flush failed', e)).unref();
-}
-if (gatewayCtx) {
-  log.info(`capability-gateway enabled at ${gatewayCtx.env.pathPrefix}`);
-  startGatewayLearnTicker(() => gatewayCtx, (e) => log.error('gateway learn tick failed', e)).unref();
-}
 
 let pkgVersion = '0.0.0';
 let pkgName = '@ppeng/agent-workspace';
@@ -360,6 +361,17 @@ async function serveStatic(pathname: string, response: ServerResponse<IncomingMe
 }
 
 const shutdownController = new GracefulShutdownController(shutdownConfigFromEnv(env));
+const backgroundTimers: NodeJS.Timeout[] = [];
+const backgroundCoordinator = new BackgroundTaskCoordinator({
+  defer: deferBackgroundTasks,
+  fallbackMs: resolveBackgroundActivationFallbackMs(env, shutdownController.config.drainGraceMs),
+  tryAcquireOwnership: () => runtime.activateBackgroundTasks(),
+  onActivate: startBackgroundTasks,
+  onStop: () => {
+    for (const timer of backgroundTimers.splice(0)) clearInterval(timer);
+  },
+  log
+});
 
 const app = createDaemonApp({
   runtime,
@@ -373,6 +385,7 @@ const app = createDaemonApp({
   readBodyLimit,
   applyCors,
   shutdownController,
+  isBackgroundTasksActive: () => backgroundCoordinator.isActive(),
   gateway: () => gatewayCtx ?? undefined,
   admit: (request, response, url) => {
     // Isolated harnesses fire many POSTs in <1s; the 1/s burst-10 bucket is for real daemons.
@@ -446,7 +459,7 @@ function warnUnsetOauthPublicOrigin(): void {
   log.warn(OAUTH_PUBLIC_ORIGIN_STARTUP_WARNING);
 }
 
-server.listen(port, host, () => {
+function onListening(): void {
   markListenReady(bootStartedAt);
   warnUnsetOauthPublicOrigin();
   if (desktopValidation) return;
@@ -456,26 +469,46 @@ server.listen(port, host, () => {
   void runtime.warmMcp().catch((error) => {
     log.warn('MCP HTTP warm connect failed', errorMessage(error));
   });
+  if (deferBackgroundTasks) {
+    backgroundCoordinator.armStandby();
+  } else {
+    void backgroundCoordinator.startImmediate().catch((error) => {
+      log.error('background task startup failed', error);
+      void shutdown('background startup failure');
+    });
+  }
+}
+
+async function startBackgroundTasks(): Promise<void> {
+  if (deferBackgroundTasks) {
+    const context = await createGatewayContext(runtime, repoRoot, stateDir);
+    // Shutdown can race with asynchronous outbound recovery.
+    if (backgroundCoordinator.isStopped()) return;
+    gatewayCtx = context;
+  }
+  backgroundTimers.push(startDeliveryFlushTicker(runtime, repoRoot, (e) => {
+    log.error('delivery quiet-hours flush failed', e);
+  }).unref());
+  const context = gatewayCtx;
+  if (context) {
+    log.info(`capability-gateway enabled at ${context.env.pathPrefix}`);
+    backgroundTimers.push(startGatewayLearnTicker(() => context, (e) => log.error('gateway learn tick failed', e)).unref());
+  }
+  backgroundTimers.push(setInterval(runSchedulerTick, 1_500).unref());
   maybeAutoStartSelfHeal();
   maybeAutoStartEvolution();
-});
+}
 
-// `setInterval` does not wait for an async callback: a scheduler tick that is
-// still awaiting (self-heal `pnpm run test:unit`, a model turn, a merge) must not
-// be overlapped by the next one, or the same work gets spawned every 1.5s.
-let schedulerTickInFlight = false;
-const schedulerTimer = setInterval(async () => {
-  if (schedulerTickInFlight || desktopUpdateGate.locked) return;
-  schedulerTickInFlight = true;
+// Keep interval ticks from overlapping when a scheduler run takes more than 1.5s.
+async function runSchedulerTick(): Promise<void> {
+  if (desktopUpdateGate.schedulerRunning || desktopUpdateGate.locked) return;
   desktopUpdateGate.schedulerRunning = true;
   try {
     await schedulerTick();
   } finally {
-    schedulerTickInFlight = false;
     desktopUpdateGate.schedulerRunning = false;
   }
-}, 1_500);
-schedulerTimer.unref();
+}
 
 async function schedulerTick(): Promise<void> {
   const tickBody = async () => {
@@ -547,7 +580,7 @@ function logDrainSummary(drain: DrainSummary): void {
 /**
  * Graceful shutdown:
  *   - flip /api/readiness to 503 and drain active HTTP/SSE/WS connections via shutdownController,
- *   - stop the scheduler and rate-limiter timers via onBeforeClose so SQLite isn't accessed during teardown,
+ *   - stop background and rate-limiter timers via onBeforeClose,
  *   - call runtime.destroy() to abort sandbox jobs + tear down MCP stdio,
  *   - shut down storage context and Redis lock client, then exit.
  *   Repeated signals force-exit to recover from a stuck close.
@@ -565,7 +598,7 @@ async function shutdown(signal: string): Promise<void> {
     const drain = await shutdownController.drain(server, {
       reason: `signal:${signal}`,
       onBeforeClose: () => {
-        clearInterval(schedulerTimer);
+        backgroundCoordinator.stop();
         clearInterval(limiterSweep);
       }
     });
@@ -593,13 +626,42 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.on(sig, () => { void shutdown(sig); });
 }
 
-process.on('message', (message: unknown) => {
-  if (!message || typeof message !== 'object') return;
-  if ((message as {type?:string}).type === 'desktop-update-cancel' && !desktopValidation) {
-    desktopUpdateGate.locked = false; runtime.resumeAfterDesktopUpdateCancelled(); return;
+const canActivateBackground = deferBackgroundTasks && !desktopValidation;
+if (canActivateBackground) {
+  process.on('SIGUSR2', () => { void backgroundCoordinator.requestActivation('SIGUSR2'); });
+}
+
+async function replyToBackgroundActivation(): Promise<void> {
+  const ok = canActivateBackground
+    ? await backgroundCoordinator.requestActivation('ipc')
+    : backgroundCoordinator.isActive();
+  if (process.connected) {
+    process.send?.({ type: 'supervisor:background-activated', ok }, (error) => {
+      if (error) log.warn('could not acknowledge background activation', errorMessage(error));
+    });
   }
-  if ((message as {type?:string}).type !== 'desktop-update-prepare') return;
+}
+
+function handleDesktopUpdateMessage(type: string | undefined): void {
+  if (type === 'desktop-update-cancel' && !desktopValidation) {
+    desktopUpdateGate.locked = false;
+    runtime.resumeAfterDesktopUpdateCancelled();
+    return;
+  }
+  if (type !== 'desktop-update-prepare') return;
   const activeSessions = runtime.store.countActiveSessions();
   const ok = desktopUpdateGate.prepare(runtime.activeExecutionCount + activeSessions, () => runtime.suspendForDesktopUpdate());
   process.send?.({ type: 'desktop-update-prepared', ok });
+}
+
+process.on('message', (message: unknown) => {
+  if (!message || typeof message !== 'object') return;
+  const { type } = message as { type?: string };
+  if (type === 'supervisor:activate-background') {
+    void replyToBackgroundActivation();
+    return;
+  }
+  handleDesktopUpdateMessage(type);
 });
+
+server.listen(port, host, onListening);

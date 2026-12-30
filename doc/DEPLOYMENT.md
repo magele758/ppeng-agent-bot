@@ -172,6 +172,25 @@ web:
 - `agent-state` 是 `ReadWriteOnce` PVC 且 SQLite 单写者：保持 `replicas: 1` + `strategy: Recreate`，不要在 RWO PVC 上 RollingUpdate（Multi-Attach 死锁 / 并发写 SQLite）。Helm `daemon.strategy` 留空时自动选择：RWO PVC 启用持久化 → `Recreate`，否则 `RollingUpdate`（`maxUnavailable: 0`、`maxSurge: 1`）。
 - Session 仍存于 SQLite（`persistence.enabled: false` 时是每 Pod 的 emptyDir），多副本云部署需会话亲和（sticky routing），待 Phase 2 迁移到 PG。
 
+## Phase 2A：单机蓝绿切流
+
+适用于同一台主机上由一个 [supervisor](../scripts/supervisor.mjs) 管理的 daemon。**蓝绿模式默认启用**（未设置 `SUPERVISOR_BLUE_GREEN` 或设为真值时均开启）。先构建 daemon 及依赖，再从仓库根目录启动：
+
+```bash
+RAW_AGENT_DAEMON_PORT=37070 pnpm run start:supervised
+```
+
+supervisor 占用固定入口端口，蓝、绿两个 daemon 槽位分别使用本机回环端口。客户端、探针和 web-console 的 `DAEMON_PROXY_TARGET` 始终指向入口（同机示例：`http://127.0.0.1:37070`），不要直连槽位。首次启用前先停掉占用该端口的独立 daemon；要回退为旧版先停后启的直连模式，需停止 supervisor 并显式设置 `SUPERVISOR_BLUE_GREEN=0`（或 `false` / `no` / `off`）后重新启动。
+
+### 触发与检查
+
+1. 通过 `restart-request` 或向 **supervisor 进程**发送 `SIGUSR2`（`kill -USR2 "$SUPERVISOR_PID"`，PID 指运行 `scripts/supervisor.mjs` 的 Node 进程，不是 pnpm 或 daemon）发起切流。
+2. 旧槽位 A 继续接流。新槽位 B 通过 `/api/readiness`（兼容旧版 `/api/health`）后，代理才把新 HTTP 请求和 WebSocket Upgrade 切到 B，再向 A 发送 `SIGTERM`。若 B 启动崩溃或就绪超时，supervisor 清理 B，保留 A，不确认这次 `restart-request`。
+3. A 向已有 SSE 连接发送 `event: draining`。控制台的对话、Lite、IM、Bot Goals 和 Realtime Voice 流按带抖动的退避策略有限次重连；对话和 Lite 用 follow/resume 续接，不重发用户消息。代理透传 WebSocket 隧道，不会把已建立的连接迁到 B。
+4. 切流前后从固定入口检查 `GET /api/readiness` 返回 `200` 且 `ready: true`，并核对 supervisor 日志中 B 接流、A 退出的记录。入口持续就绪也可能是 A 仍在服务，不能单凭它判定切流成功。
+
+**退出预算**：`stopChild` 不再固定等 2 秒就强杀。配置 `SUPERVISOR_SHUTDOWN_GRACE_MS` 时应覆盖 daemon 的 `RAW_AGENT_SHUTDOWN_PRE_DRAIN_MS` 与 `RAW_AGENT_SHUTDOWN_GRACE_MS` 之和并留出余量；只有超过宽限期仍未退出才用 `SIGKILL`。
+
 ## 上线回归卡点
 
 发布前必须经过 release smoke gate：
@@ -244,7 +263,12 @@ node scripts/deploy-smoke.mjs \
 
 ## SQLite 单副本约束
 
-SQLite 不支持多进程并发写入。在 K8s 中 daemon Deployment 必须 `replicas: 1`。如果未来需要水平扩展，须迁移到 PostgreSQL 或其它支持并发写的存储。短期通过单 Pod + PVC 满足需求，不做多副本。
+SQLite 同一时刻只允许一个写事务。Phase 2A 允许两个进程在切流时短暂共用同一 `RAW_AGENT_STATE_DIR`，**不允许两个实例同时做后台恢复和调度**：
+
+- supervisor 以 `RAW_AGENT_DEFER_BACKGROUND_TASKS=1` 启动 B。B 可以就绪接流，但不把 A 的活跃会话误标为 `process_interrupted`，不提前恢复 room/sidechat，也不重复运行 scheduler、deliveryFlush 或 gatewayLearn。不要把这个内部变量设为全局启动配置。
+- A 退出并释放 `runtime-recovery.lock.db` 后，supervisor 才通知 B 接管锁，启动恢复和后台任务。不要手动删锁或并行拉起两个独立的 supervisor。
+
+这不是跨主机的多副本方案。使用共享 SQLite 数据卷的 K8s daemon 仍须 `replicas: 1`；RWO PVC 保持 `Recreate`。
 
 ## CI/CD 极简 pipeline
 

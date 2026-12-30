@@ -181,7 +181,8 @@ function submit(
 
 export function sidechatRoutes(runtime: RawAgentRuntime, env: NodeJS.ProcessEnv = process.env): RouteSpec[] {
   const generation = new SidechatGeneration(runtime, env);
-  runtime.store.sidechats.recoverInterrupted();
+  // A standby runtime recovers sidechats after it acquires process ownership.
+  if (runtime.hasProcessOwnership !== false) runtime.store.sidechats.recoverInterrupted();
   function submission(pattern: string, action: Action): RouteSpec {
     return {
       method: 'POST',

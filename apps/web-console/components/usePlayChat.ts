@@ -60,8 +60,14 @@ import { collapseRepeatedLines } from '@/lib/collapse-repeated-lines';
 import { renderMarkdown } from '@/lib/markdown';
 import { stripVisibleClockMarks } from '@/lib/visible-clock';
 import { checkpointAfterModelDone, streamSupportsSavedIdentity, pendingStreamIdentity, applySavedStreamEvent, streamTailCanMerge, rollbackToCheckpoint, streamCheckpoint, type StreamSegment } from '@/lib/stream-segments';
-import { feedSseBuffer } from '@/lib/sse';
 import { liveSessionFollowRequest, type LiveStreamArm } from '@/lib/live-stream-attach';
+import {
+  fetchPlayStreamResume,
+  playDrainResumeRequest,
+  readPlayStreamWithDrain,
+  sessionIdFromStreamUrl,
+  sseSessionId,
+} from '@/lib/play-stream-draining';
 import { shouldRefreshOpenSession, shouldResumeRunningTurn } from '@/lib/run-leave';
 import {
   applyWhen,
@@ -1932,11 +1938,9 @@ export function usePlayChat(deps: PlayChatDeps) {
       setStreamOverlay({ segments: [...segments], retry });
     };
 
-    const reader = res.body?.getReader();
-    if (!reader) return { endedCleanly: false };
-    const dec = new TextDecoder();
-    let buf = '';
     let sawTerminal = false;
+    let streamSessionId: string | undefined;
+    const resumeSessionId = sessionIdFromStreamUrl(url);
         type SseEventPayload = {
           type?: string;
           messageId?: string;
@@ -2085,19 +2089,24 @@ export function usePlayChat(deps: PlayChatDeps) {
         }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf = feedSseBuffer(buf, value, dec, (event, payload) => {
-        const p = payload as SseEventPayload;
-        if (!liveTurnOnScreen(streamGeneration)) return;
-        sawTerminal = nextTerminalSseFlag(sawTerminal, event);
-        applySseControl(event, p);
-        applySseSaved(event, p);
-        applySseModelText(event, p);
-        applySseModelTools(event, p);
-      });
-    }
+    const handleSseEvent = (event: string, payload: unknown) => {
+      const p = payload as SseEventPayload;
+      if (!liveTurnOnScreen(streamGeneration)) return;
+      sawTerminal = nextTerminalSseFlag(sawTerminal, event);
+      streamSessionId = sseSessionId(event, p) ?? streamSessionId;
+      applySseControl(event, p);
+      applySseSaved(event, p);
+      applySseModelText(event, p);
+      applySseModelTools(event, p);
+    };
+    await readPlayStreamWithDrain(res, handleSseEvent, {
+      signal: opts?.signal,
+      canResume: () => Boolean(playDrainResumeRequest(streamSessionId ?? resumeSessionId)),
+      resume: () => fetchPlayStreamResume(
+        playDrainResumeRequest(streamSessionId ?? resumeSessionId),
+        opts?.signal,
+      ),
+    });
     return { endedCleanly: sawTerminal };
   };
 

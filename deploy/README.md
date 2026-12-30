@@ -1,5 +1,17 @@
 # Deployment
 
+## Phase 2A：单机蓝绿 supervisor（默认启用）
+
+在仓库根目录构建好 daemon 及依赖后，直接启动 supervisor 即可启用单机蓝绿双端口热切流（**不要同时启动占用同一端口的 Compose daemon**；如需回退旧版先停后启直连模式，显式设置 `SUPERVISOR_BLUE_GREEN=0`）：
+
+```bash
+RAW_AGENT_DAEMON_PORT=37070 pnpm run start:supervised
+```
+
+- 同机 web-console 设置 `DAEMON_PROXY_TARGET=http://127.0.0.1:37070`。这个端口由 supervisor 监听，两个 daemon 槽位只用本机回环端口。
+- 向 supervisor 发送 `SIGUSR2` 或通过 `restart-request` 触发切流。新槽位就绪后才接收新请求；启动失败或就绪超时则旧槽位继续服务。旧槽位排空时，控制台收到 SSE `draining` 会自动重连。
+- 两个槽位只在交接时短暂共用 SQLite，后台任务保持单活。此模式不改变 Compose 或 K8s 的副本策略。详见[切流检查、退出宽限与 SQLite 约束](../doc/DEPLOYMENT.md#phase-2a单机蓝绿切流)。
+
 ## Docker Compose（本地/单机部署）
 
 ```bash

@@ -388,6 +388,7 @@ async function playLiteTurn(runtime: TurnRuntime, attempt: TurnAttempt, response
     const endedCleanly = await readLiteTurnStream(
       await response,
       (event, payload) => recordLiteTurnEvent(runtime, attempt, event, payload),
+      { sessionId: attempt.sessionId, signal: attempt.abort.signal },
     );
     if (!endedCleanly) markLiteStreamInterrupted(runtime, attempt);
   } catch (error) {

@@ -1,0 +1,30 @@
+id: daemon-blue-green-phase2a
+title: 单机蓝绿双端口热切流、双实例单活护栏、stopChild 宽限对齐与前端 draining 重连（Phase 2A）
+status: implemented
+notes: |
+  assumedApproval: standing-order-2026-10-22
+requirement: |
+  Phase 2A 在不引入外部基础设施的前提下，通过 supervisor 内置轻量本地代理实现单机蓝绿双端口零中断热切流，
+  消除双实例短暂共存期的 SQLite 与后台调度冲突，修复 stopChild() 2 秒硬杀缺陷，并让前端 SSE 消费端在收到
+  draining 事件时静默平滑重连。
+criteria:
+  - id: AC-1
+    given: "Supervisor 以蓝绿模式监听对外主端口并代理到当前活跃槽位 A，客户端持续发起普通 HTTP 请求、活跃 SSE 流及 WebSocket/Upgrade 请求"
+    when: "通过 restart-request 或 SIGUSR2 触发热切流，新槽位 B 在独立本地回环端口就绪并通过 /api/readiness（或兼容 /api/health）"
+    then: "代理原子将新流量切至槽位 B 且全过程无 502/ECONNREFUSED 断流，旧槽位 A 收到 SIGTERM 后向既有 SSE 广播 event: draining 并在排空后干净退出，新请求命中槽位 B，HTTP Upgrade/WebSocket 隧道完整透传"
+  - id: AC-2
+    given: "Supervisor 当前通过槽位 A 正常服务"
+    when: "触发热切流但新槽位 B 启动崩溃或就绪探测超时"
+    then: "Supervisor 清理失败的槽位 B 并保持代理指向槽位 A 零中断继续服务，不向槽位 A 发送 SIGTERM，也不确认未生效的 restart-request"
+  - id: AC-3
+    given: "旧守护进程收到 SIGTERM 后需要超过 2 秒（在配置宽限窗口内）完成优雅排空，或进程卡死超过宽限期"
+    when: "Supervisor 停止旧子进程"
+    then: "停止宽限按 SUPERVISOR_SHUTDOWN_GRACE_MS 与 RAW_AGENT_SHUTDOWN_GRACE_MS 对齐而非硬编码 2000ms，正常排空超过 2 秒时旧进程完整退出而不被 SIGKILL 误杀，真正超期卡死时才 SIGKILL 兜底"
+  - id: AC-4
+    given: "旧实例 A 正在执行活跃会话并持有运行时单活锁，新实例 B 以 RAW_AGENT_DEFER_BACKGROUND_TASKS=1 在同一 stateDir 启动待命"
+    when: "双实例短暂共存直至旧实例 A 优雅排空退出后，由 Supervisor 通知新实例 B 激活后台任务"
+    then: "共存期新实例 B 不误判旧实例活跃会话为 process_interrupted、不提前恢复运行中的 room/sidechat、且不双跑 scheduler/deliveryFlush/gatewayLearn 后台轮询；旧实例退出释放锁后新实例 B 接管 runtime-recovery.lock.db 并激活后台调度与恢复"
+  - id: AC-5
+    given: "Web 控制台的对话流、Lite 流、IM 流、Bot Goals 流与 Realtime Voice SSE 处于活跃连接中"
+    when: "服务端在切流排空期间推送 event: draining"
+    then: "前端不将 draining 误报为错误，按有界抖动退避平滑关闭旧连接并自动重连至新实例（对话与 Lite 流按 follow/resume 续接且不重复发送用户消息），达到重试上限或组件卸载时干净停止且无资源泄漏"

@@ -1,4 +1,10 @@
 import type { ImStreamNotification } from './stage-a-bridge-types.ts';
+import {
+  computeSseDrainReconnectDelayMs,
+  nextSseDrainAttempt,
+  parseSseDrainNotice,
+  type SseDrainNotice
+} from './sse-draining.ts';
 
 export interface StageASseMessage {
   event: string;
@@ -159,6 +165,8 @@ interface ImStreamRunState {
   cursor: string;
   afterSeq: number | undefined;
   retryDelay: number;
+  drainNotice?: SseDrainNotice;
+  drainAttempt: number;
 }
 
 function parseImNotification(message: StageASseMessage): ImStreamNotification | undefined {
@@ -170,6 +178,31 @@ function parseImNotification(message: StageASseMessage): ImStreamNotification | 
   }
 }
 
+function deliverImNotification(
+  state: ImStreamRunState,
+  notification: ImStreamNotification,
+  message: StageASseMessage,
+  onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void
+): void {
+  state.drainAttempt = 0;
+  onNotification(notification, message);
+}
+
+function dispatchImMessage(
+  message: StageASseMessage,
+  state: ImStreamRunState,
+  onNotification: (notification: ImStreamNotification, message: StageASseMessage) => void
+): void {
+  state.cursor = message.id;
+  const drainNotice = parseSseDrainNotice(message.event, message.data);
+  if (drainNotice) {
+    state.drainNotice = drainNotice;
+    return;
+  }
+  const notification = parseImNotification(message);
+  if (notification) deliverImNotification(state, notification, message, onNotification);
+}
+
 function dispatchImMessages(
   messages: readonly StageASseMessage[],
   parser: StageASseFrameParser,
@@ -178,9 +211,8 @@ function dispatchImMessages(
 ): void {
   state.cursor = parser.lastEventId;
   for (const message of messages) {
-    state.cursor = message.id;
-    const notification = parseImNotification(message);
-    if (notification) onNotification(notification, message);
+    dispatchImMessage(message, state, onNotification);
+    if (state.drainNotice) return;
   }
 }
 
@@ -229,7 +261,31 @@ async function readImStream(
     const result = await reader.read();
     dispatchImMessages(decodeImChunk(result.value, result.done, decoder, parser), parser, state, onNotification);
     if (result.done) break;
+    if (state.drainNotice) break;
   }
+}
+
+async function pauseBeforeImReconnect(
+  state: ImStreamRunState,
+  signal: AbortSignal,
+  baseDelay: number,
+  maxDelay: number
+): Promise<void> {
+  if (signal.aborted) return;
+  const drainNotice = state.drainNotice;
+  state.drainNotice = undefined;
+  if (drainNotice) {
+    const delayMs = computeSseDrainReconnectDelayMs({
+      attempt: state.drainAttempt,
+      baseMs: baseDelay,
+      maxMs: maxDelay
+    });
+    await waitForReconnect(delayMs, signal);
+    state.drainAttempt = nextSseDrainAttempt(state.drainAttempt);
+    return;
+  }
+  await waitForReconnect(state.retryDelay, signal);
+  state.retryDelay = Math.min(maxDelay, Math.max(baseDelay, state.retryDelay * 2));
 }
 
 async function runImStreamRequest(
@@ -268,7 +324,7 @@ export function subscribeImEvents(
   const request = options.fetch ?? fetch;
   const baseDelay = Math.max(0, options.reconnectDelayMs ?? 1_000);
   const maxDelay = Math.max(baseDelay, options.maxReconnectDelayMs ?? 30_000);
-  const state: ImStreamRunState = { cursor: '', afterSeq: options.afterSeq, retryDelay: baseDelay };
+  const state: ImStreamRunState = { cursor: '', afterSeq: options.afterSeq, retryDelay: baseDelay, drainAttempt: 0 };
   const run = async () => {
     try {
       while (!controller.signal.aborted) {
@@ -278,10 +334,7 @@ export function subscribeImEvents(
           if (controller.signal.aborted) break;
           reportImStreamError(error, options.onError);
         }
-        if (!controller.signal.aborted) {
-          await waitForReconnect(state.retryDelay, controller.signal);
-          state.retryDelay = Math.min(maxDelay, Math.max(baseDelay, state.retryDelay * 2));
-        }
+        await pauseBeforeImReconnect(state, controller.signal, baseDelay, maxDelay);
       }
     } finally {
       parentSignal?.removeEventListener('abort', abortFromParent);
