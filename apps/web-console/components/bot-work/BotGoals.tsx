@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { attachDrainingEventSource } from '@/lib/play-stream-draining';
 import {
   BOT_GOALS_CHANGED_EVENT,
   botGoalsChangeTargetsSession,
@@ -85,26 +86,23 @@ function openGoalEventSource(botId: string, sessionId: string): EventSource | nu
   }
 }
 
-function noop(): void {}
+const GOAL_SSE_EVENT_NAMES = ['goals_snapshot', 'goals_changed'] as const;
+
+function applyGoalSseEvent(event: Event, onGoals: (goals: BotGoalView[]) => void): void {
+  const goals = parseGoalSsePayload((event as MessageEvent).data);
+  if (goals) onGoals(goals);
+}
 
 function attachGoalEventStream(
   botId: string,
   sessionId: string,
   onGoals: (goals: BotGoalView[]) => void,
 ): () => void {
-  const source = openGoalEventSource(botId, sessionId);
-  if (!source) return noop;
-  const handleEvent = (event: Event) => {
-    const goals = parseGoalSsePayload((event as MessageEvent).data);
-    if (goals) onGoals(goals);
-  };
-  source.addEventListener('goals_snapshot', handleEvent);
-  source.addEventListener('goals_changed', handleEvent);
-  return () => {
-    source.removeEventListener('goals_snapshot', handleEvent);
-    source.removeEventListener('goals_changed', handleEvent);
-    source.close();
-  };
+  return attachDrainingEventSource({
+    eventNames: GOAL_SSE_EVENT_NAMES,
+    open: () => openGoalEventSource(botId, sessionId),
+    onData: (event) => applyGoalSseEvent(event, onGoals),
+  });
 }
 
 function isStaleRequest(alive: boolean, generation: number, current: number): boolean {
